@@ -932,6 +932,85 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     assert len(scene.fdt_settings.cutter_layer_items) == 4
 
 
+def test_24_reedit_performance_no_quadratic_lag_and_single_submit():
+    """Re-edit on a populated scene must not incur O(N^2) per-frame lag or double async submits."""
+    import time
+    from FullDestruc_Tool.core import live_sync
+    from FullDestruc_Tool.ui import cutter_gizmo
+
+    _reset_scene()
+    ctx = bpy.context
+    scene = ctx.scene
+
+    # Populate 500 background scene objects so reedit_hidden_names is non-trivial
+    bg_mesh = bpy.data.meshes.new("BG_Prop_Mesh")
+    bg_mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    bg_objs = []
+    for i in range(500):
+        o = bpy.data.objects.new(f"BG_Prop_{i:04d}", bg_mesh)
+        scene.collection.objects.link(o)
+        bg_objs.append(o)
+
+    bldg = _make_box("PerfBuilding", scale=(4.0, 4.0, 4.0))
+    apple_bite.safe_select_objects(ctx, [bldg], active=bldg)
+
+    ok, msg, sess = apple_bite.enter_session(ctx)
+    assert ok and sess is not None, msg
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx)
+    assert ok and cutter is not None, msg
+    for _ in range(50):
+        if live_sync._gpu_poll_timer() is None:
+            break
+        time.sleep(0.01)
+
+    ok, msg, baked = apple_bite.apply_session(ctx)
+    assert ok and baked, msg
+
+    # Track async job submissions during resume_session (must be exactly 1, not 2!)
+    submit_count = 0
+    orig_submit_delta = apple_bite.submit_rust_session_async_delta
+
+    def _counting_submit(*args, **kwargs):
+        nonlocal submit_count
+        submit_count += 1
+        return orig_submit_delta(*args, **kwargs)
+
+    apple_bite.submit_rust_session_async_delta = _counting_submit
+    try:
+        apple_bite.safe_select_objects(ctx, [baked[0]], active=baked[0])
+        ok, msg, sess2 = apple_bite.resume_session(ctx, sess.session_id)
+    finally:
+        apple_bite.submit_rust_session_async_delta = orig_submit_delta
+
+    assert ok and sess2 is not None, msg
+    assert len(sess2.reedit_hidden_names) >= 500, f"Expected >=500 isolated objects, got {len(sess2.reedit_hidden_names)}"
+    assert submit_count <= 1, f"Expected at most 1 async submit on resume_session, got {submit_count}"
+
+    # Verify per-frame hot-path calls stay sub-millisecond even with 500+ reedit_hidden_names
+    N = 100
+    t0 = time.perf_counter()
+    for _ in range(N):
+        assert session.has_active_session(scene) is True
+        cutter_gizmo.FDT_GGT_cutter_gear.poll(ctx)
+        apple_bite.get_apply_preview_summary(scene)
+    per_tick_ms = (time.perf_counter() - t0) * 1000.0 / N
+    assert per_tick_ms < 2.0, f"Per-frame Re-edit hot path too slow: {per_tick_ms:.2f} ms/tick"
+
+    # Verify O(N) load_session(scene) is also fast (< 2 ms)
+    t0 = time.perf_counter()
+    for _ in range(20):
+        loaded = session.load_session(scene)
+        assert loaded is not None
+    load_ms = (time.perf_counter() - t0) * 1000.0 / 20
+    assert load_ms < 2.0, f"load_session too slow with 500 hidden objects: {load_ms:.2f} ms"
+
+    # Verify Exit restores all 500 background objects cleanly
+    ok, msg = apple_bite.exit_session(ctx)
+    assert ok, msg
+    still_hidden = [o.name for o in bg_objs if o.hide_get()]
+    assert not still_hidden, f"Expected all background objects restored, {len(still_hidden)} still hidden"
+
+
 ALL_TESTS = [
     test_1_enter_exit_cancel_lifecycle,
     test_2_multi_object_cutting_and_zone_tagging,
@@ -956,4 +1035,5 @@ ALL_TESTS = [
     test_21_set_zone_renames_cutter_and_active_zone_dropdown,
     test_22_user_driven_rename_tool,
     test_23_next_box_spawns_cube_and_duplicate_cutter,
+    test_24_reedit_performance_no_quadratic_lag_and_single_submit,
 ]
