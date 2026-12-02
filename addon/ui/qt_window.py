@@ -655,12 +655,49 @@ class FullDestrucWindow(QtWidgets.QWidget):
         pair_row.addWidget(self.btn_smart_start, 1)
         s1_l.addLayout(pair_row)
 
+        self.btn_migrate_legacy = QtWidgets.QPushButton("Organize Old Cuts (Migrate)")
+        self.btn_migrate_legacy.clicked.connect(self._on_migrate_legacy_clicked)
+        self.btn_migrate_legacy.setVisible(False)
+        s1_l.addWidget(self.btn_migrate_legacy)
+
+        # Collapsible Cut History (Pass Tree or Scene Building Browser)
+        self.history_box = QtWidgets.QFrame()
+        self.history_box.setObjectName("SubCard")
+        hb_l = QtWidgets.QVBoxLayout(self.history_box)
+        hb_l.setContentsMargins(6, 6, 6, 6)
+        hb_l.setSpacing(4)
+
+        self._history_expanded = True
+        self.btn_history_toggle = QtWidgets.QPushButton("▾ Cut History")
+        self.btn_history_toggle.setFlat(True)
+        self.btn_history_toggle.setStyleSheet("text-align: left; font-weight: 600;")
+        self.btn_history_toggle.clicked.connect(self._toggle_cut_history)
+        hb_l.addWidget(self.btn_history_toggle)
+
+        self.history_list_widget = QtWidgets.QWidget()
+        self.history_list_layout = QtWidgets.QVBoxLayout(self.history_list_widget)
+        self.history_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_list_layout.setSpacing(3)
+        hb_l.addWidget(self.history_list_widget)
+
+        self.history_box.setVisible(False)
+        s1_l.addWidget(self.history_box)
+
+        hist_foot = QtWidgets.QHBoxLayout()
+        hist_foot.setSpacing(6)
+        self.btn_freeze_history = QtWidgets.QPushButton("Freeze History")
+        self.btn_freeze_history.clicked.connect(self._on_freeze_history_clicked)
+        self.btn_freeze_history.setVisible(False)
+
         self.btn_reset_original = QtWidgets.QPushButton("Reset to Original")
         self.btn_reset_original.setObjectName("DangerBtn")
         self.btn_reset_original.setIcon(_qicon("trash_red"))
         self.btn_reset_original.clicked.connect(self._on_reset_original_clicked)
         self.btn_reset_original.setVisible(False)
-        s1_l.addWidget(self.btn_reset_original)
+
+        hist_foot.addWidget(self.btn_freeze_history, 1)
+        hist_foot.addWidget(self.btn_reset_original, 1)
+        s1_l.addLayout(hist_foot)
         root.addWidget(self.step1_widget)
 
         # --- ACTIVE SESSION CARD ---
@@ -1496,6 +1533,160 @@ class FullDestrucWindow(QtWidgets.QWidget):
         if ans == QtWidgets.QMessageBox.Yes:
             self._run_op(bpy.ops.fdt.applebite_reset_original, session_id=sid)
 
+    def _toggle_cut_history(self) -> None:
+        self._history_expanded = not getattr(self, "_history_expanded", True)
+        self.history_list_widget.setVisible(self._history_expanded)
+        txt = self.btn_history_toggle.text()
+        if txt.startswith("▾") or txt.startswith("▸"):
+            self.btn_history_toggle.setText(("▾" if self._history_expanded else "▸") + txt[1:])
+
+    def _on_reedit_pass_clicked(self, sid: str) -> None:
+        if not sid:
+            return
+        desc = apple_bite.get_descendant_sessions(bpy.context.scene, sid)
+        if desc:
+            listing = "\n".join(f"• {d}" for d in desc[:6])
+            if len(desc) > 6:
+                listing += f"\n... +{len(desc) - 6} more"
+            ans = QtWidgets.QMessageBox.question(
+                self,
+                "Re-edit Earlier Pass",
+                f"Pass '{sid}' has {len(desc)} child Cut Further pass(es):\n\n{listing}\n\n"
+                "Undo child pass(es) first and open this pass for editing?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No,
+            )
+            if ans != QtWidgets.QMessageBox.Yes:
+                return
+            self._run_op(bpy.ops.fdt.applebite_reedit, session_id=sid, rollback_descendants=True)
+            return
+        self._run_op(bpy.ops.fdt.applebite_reedit, session_id=sid)
+
+    def _on_undo_pass_clicked(self, sid: str) -> None:
+        if not sid:
+            return
+        desc = apple_bite.get_descendant_sessions(bpy.context.scene, sid)
+        extra = f"\n\nThis will also undo {len(desc)} child Cut Further pass(es)." if desc else ""
+        ans = QtWidgets.QMessageBox.question(
+            self,
+            "Undo Cut Pass",
+            f"Undo pass '{sid}' and restore its previous piece cleanly?{extra}",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if ans == QtWidgets.QMessageBox.Yes:
+            self._run_op(bpy.ops.fdt.applebite_undo_pass, session_id=sid)
+
+    def _on_freeze_history_clicked(self, sid: str = "") -> None:
+        target_sid = sid
+        if not target_sid:
+            info = apple_bite.detect_step1_action(bpy.context)
+            target_sid = info.get("session_id") or ""
+        if not target_sid:
+            return
+        preview = apple_bite.get_reset_preview_info(bpy.context.scene, target_sid)
+        root_lbl = preview["root_ids"][0] if preview["root_ids"] else target_sid
+        fam_count = len(preview["family_ids"])
+        ans = QtWidgets.QMessageBox.question(
+            self,
+            "Freeze / Clear History",
+            f"Delete _FDT_History backups ({fam_count} pass(es)) for '{root_lbl}'?\n\n"
+            "All baked Final meshes will be kept intact, but Re-edit and Reset will no longer be available.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if ans == QtWidgets.QMessageBox.Yes:
+            self._run_op(bpy.ops.fdt.applebite_freeze_history, session_id=target_sid)
+
+    def _on_migrate_legacy_clicked(self) -> None:
+        self._run_op(bpy.ops.fdt.applebite_migrate_legacy)
+
+    def _rebuild_cut_history_ui(self, context, info: dict) -> None:
+        scene = context.scene
+        self.btn_migrate_legacy.setVisible(apple_bite.has_legacy_sessions(scene))
+
+        # Clear existing rows
+        while self.history_list_layout.count():
+            item = self.history_list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        mode = info.get("mode", "NONE")
+        sid = info.get("session_id") or ""
+        arrow = "▾" if getattr(self, "_history_expanded", True) else "▸"
+
+        if mode in ("BOTH", "REEDIT") and sid:
+            tree = apple_bite.get_cut_history_tree(scene, sid)
+            nodes = tree.get("nodes") or []
+            root_id = tree.get("root_id") or sid
+            self.btn_history_toggle.setText(f"{arrow} Cut History · {root_id} ({len(nodes)})")
+            for node in nodes:
+                row_w = QtWidgets.QWidget()
+                rl = QtWidgets.QHBoxLayout(row_w)
+                rl.setContentsMargins(0, 0, 0, 0)
+                rl.setSpacing(4)
+
+                nsid = node["session_id"]
+                is_sel = bool(node["is_selected"])
+                marker = "● " if is_sel else ""
+                txt = f"{node.get('tree_prefix', '')}{marker}{node.get('display_label', node['label'])}"
+                btn_pass = QtWidgets.QPushButton(txt)
+                btn_pass.setFlat(not is_sel)
+                btn_pass.setStyleSheet(
+                    "text-align: left; padding: 3px 6px; font-weight: 600;"
+                    if is_sel
+                    else "text-align: left; padding: 3px 6px;"
+                )
+                btn_pass.clicked.connect(
+                    lambda _c=False, s=nsid: self._run_op(bpy.ops.fdt.applebite_select_pass, session_id=s)
+                )
+                rl.addWidget(btn_pass, 1)
+
+                btn_ed = QtWidgets.QPushButton("Edit")
+                btn_ed.setFixedWidth(44)
+                btn_ed.clicked.connect(lambda _c=False, s=nsid: self._on_reedit_pass_clicked(s))
+                rl.addWidget(btn_ed)
+
+                btn_un = QtWidgets.QPushButton("Undo")
+                btn_un.setFixedWidth(46)
+                btn_un.clicked.connect(lambda _c=False, s=nsid: self._on_undo_pass_clicked(s))
+                rl.addWidget(btn_un)
+
+                self.history_list_layout.addWidget(row_w)
+
+            self.history_box.setVisible(bool(nodes))
+            self.history_list_widget.setVisible(self._history_expanded)
+            return
+
+        families = apple_bite.list_cut_families(scene)
+        if not families:
+            self.history_box.setVisible(False)
+            return
+
+        self.btn_history_toggle.setText(f"{arrow} Cut History ({len(families)} buildings)")
+        for fam in families:
+            row_w = QtWidgets.QWidget()
+            rl = QtWidgets.QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(4)
+
+            rid = fam["root_id"]
+            btn_sel = QtWidgets.QPushButton(f"{rid} ({fam['pass_count']}p · {fam['baked_count']} pcs)")
+            btn_sel.setStyleSheet("text-align: left;")
+            btn_sel.clicked.connect(lambda _c=False, r=rid: self._run_op(bpy.ops.fdt.applebite_focus_family, root_session_id=r))
+            rl.addWidget(btn_sel, 1)
+
+            btn_frz = QtWidgets.QPushButton("Freeze")
+            btn_frz.setFixedWidth(52)
+            btn_frz.clicked.connect(lambda _c=False, r=rid: self._on_freeze_history_clicked(r))
+            rl.addWidget(btn_frz)
+
+            self.history_list_layout.addWidget(row_w)
+
+        self.history_box.setVisible(True)
+        self.history_list_widget.setVisible(self._history_expanded)
+
     def _on_layers_reordered(self, ordered_names: list[str]) -> None:
         self._last_cutter_sig = ()
         self._run_op(bpy.ops.fdt.applebite_reorder_cutters, order_json=json.dumps(ordered_names))
@@ -1723,6 +1914,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
                 len(bpy.data.materials),
                 active_name,
                 len(getattr(context, "selected_objects", ())),
+                len(bpy.data.collections),
                 getattr(context, "mode", ""),
                 cut_mat_name,
                 str(getattr(settings, "active_zone", "A")) if settings else "A",
@@ -1755,9 +1947,11 @@ class FullDestrucWindow(QtWidgets.QWidget):
                 self.btn_smart_start.setEnabled(mode != "NONE")
 
                 show_reset = mode in ("BOTH", "REEDIT") and bool(info["session_id"])
+                self.btn_freeze_history.setVisible(show_reset)
                 self.btn_reset_original.setVisible(show_reset)
                 if show_reset:
                     self.btn_reset_original.setText("Reset to Original")
+                self._rebuild_cut_history_ui(context, info)
 
                 has_mesh = (active_obj is not None and active_obj.type == "MESH") or any(
                     o.type == "MESH" for o in context.selected_objects

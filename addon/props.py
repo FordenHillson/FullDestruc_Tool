@@ -568,6 +568,11 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         description="เปิดหรือยุบรายการ Cutter Layers",
         default=False,
     )
+    ui_show_cut_history: BoolProperty(
+        name="Cut History",
+        description="เปิดหรือยุบรายการประวัติการตัด (Cut History)",
+        default=True,
+    )
     show_viewport_dock: BoolProperty(
         name="Viewport Action Dock",
         description="แสดงแถบเครื่องมือลอยแบบมินิมอลที่ขอบล่างหน้าต่าง 3D Viewport ระหว่างทำงาน",

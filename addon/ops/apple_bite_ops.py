@@ -524,10 +524,39 @@ class FDT_OT_applebite_smart_start(bpy.types.Operator):
 class FDT_OT_applebite_reedit(bpy.types.Operator):
     bl_idname = "fdt.applebite_reedit"
     bl_label = "Re-edit Previous Cut"
-    bl_description = "Re-open the previous Apple Bite session for this object to adjust its old cutters"
+    bl_description = "Re-open a previous Apple Bite pass to adjust its cutters"
     bl_options = {"REGISTER", "UNDO"}
 
     session_id: StringProperty(name="Session ID", default="", options={"SKIP_SAVE"})
+    rollback_descendants: BoolProperty(name="Rollback Child Cuts", default=False, options={"SKIP_SAVE"})
+
+    _descendant_ids: list[str] = []
+
+    def invoke(self, context, event):
+        if not self.session_id:
+            info = apple_bite.detect_step1_action(context)
+            self.session_id = info.get("session_id") or ""
+        if not self.session_id:
+            self.report({"WARNING"}, "ไม่พบงานตัดเดิมของชิ้นที่เลือก")
+            return {"CANCELLED"}
+        desc = apple_bite.get_descendant_sessions(context.scene, self.session_id)
+        if desc:
+            self._descendant_ids = desc
+            self.rollback_descendants = True
+            return context.window_manager.invoke_props_dialog(self, width=380)
+        return self.execute(context)
+
+    def draw(self, context):
+        layout = self.layout
+        warn = layout.box()
+        warn.alert = True
+        warn.label(text="Re-editing Earlier Pass", icon="ERROR")
+        warn.label(text=f"Pass '{self.session_id}' has {len(self._descendant_ids)} child Cut Further pass(es):")
+        for dsid in self._descendant_ids[:5]:
+            warn.label(text=f"  • {dsid}", icon="TRASH")
+        if len(self._descendant_ids) > 5:
+            warn.label(text=f"  ... +{len(self._descendant_ids) - 5} more")
+        layout.label(text="Confirm to undo child pass(es) first and open this pass for editing.", icon="INFO")
 
     def execute(self, context):
         sid = self.session_id
@@ -537,12 +566,209 @@ class FDT_OT_applebite_reedit(bpy.types.Operator):
         if not sid:
             self.report({"WARNING"}, "ไม่พบงานตัดเดิมของชิ้นที่เลือก")
             return {"CANCELLED"}
-        ok, msg, _ = apple_bite.resume_session(context, sid)
+        ok, msg, _ = apple_bite.resume_session(
+            context, sid, rollback_descendants=bool(self.rollback_descendants)
+        )
         if ok:
             _ensure_wire_overlay()
         _set_status(context, msg)
         self.report({"INFO"} if ok else {"WARNING"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class FDT_OT_applebite_undo_pass(bpy.types.Operator):
+    bl_idname = "fdt.applebite_undo_pass"
+    bl_label = "Undo Cut Pass"
+    bl_description = "Step back 1 pass: remove this pass's baked cuts and restore its previous mesh cleanly"
+    bl_options = {"REGISTER", "UNDO"}
+
+    session_id: StringProperty(name="Session ID", default="", options={"SKIP_SAVE"})
+    _descendant_ids: list[str] = []
+
+    def invoke(self, context, event):
+        if not self.session_id:
+            info = apple_bite.detect_step1_action(context)
+            self.session_id = info.get("session_id") or ""
+        if not self.session_id:
+            self.report({"WARNING"}, "ไม่พบงานตัดที่ต้องการย้อนกลับ")
+            return {"CANCELLED"}
+        self._descendant_ids = apple_bite.get_descendant_sessions(context.scene, self.session_id)
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text=f"Undo pass '{self.session_id}'?", icon="LOOP_BACK")
+        if self._descendant_ids:
+            warn = layout.box()
+            warn.alert = True
+            warn.label(
+                text=f"Also undoes {len(self._descendant_ids)} child Cut Further pass(es):",
+                icon="ERROR",
+            )
+            for dsid in self._descendant_ids[:5]:
+                warn.label(text=f"  • {dsid}")
+        else:
+            layout.label(text="Previous piece will be restored cleanly into Final.", icon="INFO")
+
+    def execute(self, context):
+        _remove_hud_handler()
+        sid = self.session_id
+        if not sid:
+            info = apple_bite.detect_step1_action(context)
+            sid = info.get("session_id") or ""
+        if not sid:
+            self.report({"WARNING"}, "ไม่พบงานตัดที่ต้องการย้อนกลับ")
+            return {"CANCELLED"}
+        ok, msg, _restored = apple_bite.undo_pass(context, sid)
+        _set_status(context, msg)
+        self.report({"INFO"} if ok else {"WARNING"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class FDT_OT_applebite_freeze_history(bpy.types.Operator):
+    bl_idname = "fdt.applebite_freeze_history"
+    bl_label = "Freeze / Clear History"
+    bl_description = "Delete hidden _FDT_History backups & cutters for this building while keeping all Final meshes"
+    bl_options = {"REGISTER", "UNDO"}
+
+    session_id: StringProperty(name="Session ID", default="", options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        if not self.session_id:
+            info = apple_bite.detect_step1_action(context)
+            self.session_id = info.get("session_id") or ""
+        if not self.session_id:
+            self.report({"WARNING"}, "ไม่พบงานตัดของชิ้นที่เลือก")
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def draw(self, context):
+        layout = self.layout
+        preview = apple_bite.get_reset_preview_info(context.scene, self.session_id)
+        fam_count = len(preview["family_ids"])
+        root_lbl = preview["root_ids"][0] if preview["root_ids"] else self.session_id
+
+        warn = layout.box()
+        warn.alert = True
+        warn.label(text=f"Freeze '{root_lbl}' & Delete Cut History?", icon="FREEZE")
+        warn.label(text=f"Deletes {fam_count} stored pass backup(s) & cutters in _FDT_History.")
+        layout.label(text="All baked meshes in FDT_Final will be kept untouched.", icon="CHECKMARK")
+        layout.label(text="You will no longer be able to Re-edit or Reset to Original.", icon="INFO")
+
+    def execute(self, context):
+        sid = self.session_id
+        if not sid:
+            info = apple_bite.detect_step1_action(context)
+            sid = info.get("session_id") or ""
+        if not sid:
+            self.report({"WARNING"}, "ไม่พบงานตัดของชิ้นที่เลือก")
+            return {"CANCELLED"}
+        ok, msg, _kept = apple_bite.freeze_family(context, sid)
+        _set_status(context, msg)
+        self.report({"INFO"} if ok else {"WARNING"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class FDT_OT_applebite_migrate_legacy(bpy.types.Operator):
+    bl_idname = "fdt.applebite_migrate_legacy"
+    bl_label = "Organize Old Cuts"
+    bl_description = "Consolidate legacy FDT_Bite_* and FDT_Final_* collections into _FDT_History + 1 Final per building"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        ok, msg, _count = apple_bite.migrate_legacy_sessions(context)
+        _set_status(context, msg)
+        self.report({"INFO"} if ok else {"WARNING"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class FDT_OT_applebite_select_pass(bpy.types.Operator):
+    bl_idname = "fdt.applebite_select_pass"
+    bl_label = "Select Pass Pieces"
+    bl_description = "เลือกและไฮไลต์ชิ้นงานใน 3D View ที่สร้างจาก Pass นี้ (ถ้าถูก Cut Further ไปแล้วจะเลือกชิ้นลูกที่เกี่ยวข้องให้)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    session_id: StringProperty(name="Session ID", default="", options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        sid = self.session_id
+        if not sid:
+            return {"CANCELLED"}
+        sess = apple_bite.load_stored_session_by_id(sid)
+        if sess is None:
+            self.report({"WARNING"}, f"ไม่พบงานตัด '{sid}'")
+            return {"CANCELLED"}
+
+        final_col = sess.get_collections().get("final")
+        owned: list[bpy.types.Object] = []
+        if final_col is not None:
+            owned = [o for o in final_col.objects if str(o.get(apple_bite.OBJ_SESSION_ID_PROP, "")) == sid]
+
+        if owned:
+            apple_bite.safe_select_objects(context, owned, active=owned[0])
+            _set_status(context, f"เลือก P{sess.pass_index} ({len(owned)} ชิ้น)")
+            return {"FINISHED"}
+
+        # Fallback: if all pieces from this pass were cut further in child passes, select descendant pieces
+        desc_ids = set(apple_bite.get_descendant_sessions(context.scene, sid))
+        desc_objs: list[bpy.types.Object] = []
+        if final_col is not None and desc_ids:
+            desc_objs = [o for o in final_col.objects if str(o.get(apple_bite.OBJ_SESSION_ID_PROP, "")) in desc_ids]
+        if desc_objs:
+            apple_bite.safe_select_objects(context, desc_objs, active=desc_objs[0])
+            _set_status(context, f"P{sess.pass_index} ถูกตัดต่อแล้ว — เลือกชิ้นลูกที่เกี่ยวข้อง ({len(desc_objs)} ชิ้น)")
+            return {"FINISHED"}
+
+        self.report({"INFO"}, f"ไม่พบชิ้นงานที่มองเห็นได้ของ P{sess.pass_index}")
+        return {"CANCELLED"}
+
+
+class FDT_OT_applebite_focus_family(bpy.types.Operator):
+    bl_idname = "fdt.applebite_focus_family"
+    bl_label = "Select Cut Building"
+    bl_description = "Select baked pieces of this cut building in 3D View to view its Cut History"
+    bl_options = {"REGISTER", "UNDO"}
+
+    root_session_id: StringProperty(name="Root Session ID", default="", options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        rid = self.root_session_id
+        if not rid:
+            return {"CANCELLED"}
+        _roots, fam_ids = apple_bite.collect_related_session_family(context.scene, rid)
+        if not fam_ids:
+            self.report({"WARNING"}, f"ไม่พบงานตัด '{rid}'")
+            return {"CANCELLED"}
+        all_s = apple_bite.load_all_stored_sessions(context.scene)
+        targets: list[bpy.types.Object] = []
+        seen: set[str] = set()
+        for fid in fam_ids:
+            sess = all_s.get(fid)
+            if sess is None:
+                continue
+            fcol = sess.get_collections().get("final")
+            if fcol is not None:
+                for obj in fcol.objects:
+                    if obj.name not in seen:
+                        seen.add(obj.name)
+                        targets.append(obj)
+        if targets:
+            apple_bite.safe_select_objects(context, targets, active=targets[0])
+            _set_status(context, f"เลือก '{rid}' ({len(targets)} ชิ้น)")
+            return {"FINISHED"}
+        # If paused before first Apply, select working results/cutters
+        root_s = all_s.get(rid)
+        if root_s is not None:
+            cols = root_s.get_collections()
+            for key in ("results", "cutters"):
+                c = cols.get(key)
+                if c is not None and len(c.objects) > 0:
+                    objs = list(c.objects)
+                    apple_bite.safe_select_objects(context, objs, active=objs[0])
+                    _set_status(context, f"เลือกงานที่พักไว้ '{rid}'")
+                    return {"FINISHED"}
+        self.report({"INFO"}, f"ไม่พบชิ้นงานที่มองเห็นได้ใน '{rid}'")
+        return {"CANCELLED"}
 
 
 class FDT_OT_applebite_enter(bpy.types.Operator):
@@ -1182,6 +1408,11 @@ _addon_keymaps: list[tuple[bpy.types.KeyMap, bpy.types.KeyMapItem]] = []
 CLASSES = (
     FDT_OT_applebite_smart_start,
     FDT_OT_applebite_reedit,
+    FDT_OT_applebite_undo_pass,
+    FDT_OT_applebite_freeze_history,
+    FDT_OT_applebite_migrate_legacy,
+    FDT_OT_applebite_select_pass,
+    FDT_OT_applebite_focus_family,
     FDT_OT_applebite_enter,
     FDT_OT_applebite_exit,
     FDT_OT_applebite_cancel,

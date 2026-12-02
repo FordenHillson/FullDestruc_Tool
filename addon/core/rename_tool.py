@@ -237,9 +237,9 @@ def _sync_apple_bite_references(
     if patched_scene is not None:
         scene[SESSION_SCENE_PROP] = patched_scene
 
-    # 4. Update stored session metadata on every FDT_Bite_* root collection
+    # 4. Update stored session metadata on every FDT_Pass_* / legacy FDT_Bite_* collection
     for col in bpy.data.collections:
-        if not col.name.startswith(apple_bite.BITE_ROOT_PREFIX):
+        if SESSION_COL_META_PROP not in col:
             continue
         patched_col = _patch_session_json(col.get(SESSION_COL_META_PROP))
         if patched_col is not None:
