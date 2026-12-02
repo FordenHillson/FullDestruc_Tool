@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 
 from ..core import apple_bite, rust_bridge, zone_registry
-from ..core.session import load_session
+from ..core.session import load_session_readonly
 from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
@@ -180,7 +180,7 @@ class FDT_PT_popover_rough(bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         settings = scene.fdt_settings
-        session = load_session(scene)
+        session = load_session_readonly(scene)
 
         layout.prop(settings, "enable_rough", text="Rough Cut Edge (All)")
         layout.separator()
@@ -320,7 +320,7 @@ class FDT_PT_main_panel(bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         settings = scene.fdt_settings
-        session = load_session(scene)
+        session = load_session_readonly(scene)
 
         # Zen UV-style left vertical tool rail with tight fixed width (zero wasted gutter)
         body = layout.row(align=False)

@@ -106,9 +106,11 @@ class AppleBiteSession:
         return valid
 
     def prune_missing(self) -> None:
-        self.target_names = [n for n in self.target_names if n in bpy.data.objects]
-        self.cutters = [c for c in self.cutters if c.name in bpy.data.objects]
-        self.reedit_hidden_names = [n for n in self.reedit_hidden_names if n in bpy.data.objects]
+        existing_names = set(bpy.data.objects.keys())
+        self.target_names = [n for n in self.target_names if n in existing_names]
+        self.cutters = [c for c in self.cutters if c.name in existing_names]
+        if self.reedit_hidden_names:
+            self.reedit_hidden_names = [n for n in self.reedit_hidden_names if n in existing_names]
 
     def is_valid(self) -> bool:
         self.prune_missing()
@@ -301,7 +303,7 @@ def find_session_id_for_object(obj: bpy.types.Object | None) -> str | None:
 
 
 def has_active_session(scene: bpy.types.Scene | None) -> bool:
-    return load_session(scene) is not None
+    return load_session_readonly(scene) is not None
 
 
 def load_all_stored_sessions(scene: bpy.types.Scene | None = None) -> dict[str, AppleBiteSession]:
