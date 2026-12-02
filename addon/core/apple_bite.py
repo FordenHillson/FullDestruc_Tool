@@ -408,7 +408,7 @@ def compute_targets_center(targets: Iterable[bpy.types.Object]) -> Vector:
 
 def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
     """Return a clean pre-Apply summary of what meshes & zones will be created."""
-    session = load_session(scene)
+    session = load_session_readonly(scene)
     if session is None:
         return {"main_count": 0, "zone_counts": {}, "active_cutters": 0, "muted_cutters": 0}
 
@@ -416,12 +416,13 @@ def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
     keep_res = bool(settings.apply_keep_result) if settings else True
     keep_pcs = bool(settings.apply_keep_pieces) if settings else True
 
-    target_count = len(session.get_target_objects())
+    existing_names = set(bpy.data.objects.keys())
+    target_count = sum(1 for n in session.target_names if n in existing_names)
     zone_counts: dict[str, int] = {}
     active_c = 0
     muted_c = 0
     for entry in session.cutters:
-        if entry.name not in bpy.data.objects:
+        if entry.name not in existing_names:
             continue
         if entry.muted:
             muted_c += 1
@@ -800,10 +801,10 @@ def _restore_reedit_hidden_objects(session: AppleBiteSession | None) -> int:
     """Restore visibility of all non-session objects temporarily hidden when entering Re-edit."""
     if session is None or not session.reedit_hidden_names:
         return 0
+    hidden_set = set(session.reedit_hidden_names)
     restored = 0
-    for name in list(session.reedit_hidden_names):
-        obj = bpy.data.objects.get(name)
-        if obj is None:
+    for obj in bpy.data.objects:
+        if obj.name not in hidden_set:
             continue
         try:
             obj.hide_set(False)
@@ -1225,7 +1226,8 @@ def rebuild_session(
             live_sync.record_current_cutter_states(scene)
             return True
 
-        context.view_layer.update()
+        with live_sync.suppress_depsgraph():
+            context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()
         use_gpu_mode = (
             not for_apply
@@ -1644,7 +1646,8 @@ def sculpt_existing_cutter_with_mesh_data(
         bool_mod.object = tool_obj
         _set_boolean_solver(bool_mod, prefer="EXACT")
 
-        context.view_layer.update()
+        with live_sync.suppress_depsgraph():
+            context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()
         eval_cutter = cutter.evaluated_get(depsgraph)
         new_mesh = bpy.data.meshes.new_from_object(eval_cutter, depsgraph=depsgraph)
