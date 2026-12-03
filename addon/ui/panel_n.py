@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 
 from ..core import apple_bite, rust_bridge, zone_registry
-from ..core.session import load_session
+from ..core.session import load_session_readonly
 from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
@@ -188,7 +188,7 @@ class FDT_PT_popover_rough(bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         settings = scene.fdt_settings
-        session = load_session(scene)
+        session = load_session_readonly(scene)
 
         layout.prop(settings, "enable_rough", text="Rough Cut Edge (All)")
         layout.separator()
@@ -320,6 +320,127 @@ class FDT_OT_set_active_tool(bpy.types.Operator):
 # ---------------------------------------------------------------------------
 
 
+def _draw_cut_history(
+    layout: bpy.types.UILayout,
+    context: bpy.types.Context,
+    settings,
+    info: dict,
+    show_applied_tools: bool,
+) -> None:
+    scene = context.scene
+    show_hist = bool(getattr(settings, "ui_show_cut_history", True))
+
+    if show_applied_tools and info.get("session_id"):
+        tree = apple_bite.get_cut_history_tree(scene, info["session_id"])
+        nodes = tree.get("nodes") or []
+        root_id = tree.get("root_id") or info["session_id"]
+
+        hbox = layout.box()
+        hdr = hbox.row(align=True)
+        hdr.alignment = "LEFT"
+        hdr.prop(
+            settings,
+            "ui_show_cut_history",
+            text=f"Cut History · {root_id[:16]} ({len(nodes)})",
+            icon="TRIA_DOWN" if show_hist else "TRIA_RIGHT",
+            emboss=False,
+        )
+        if show_hist:
+            col_tree = hbox.column(align=True)
+            for node in nodes:
+                is_sel = bool(node["is_selected"])
+                sp = col_tree.split(factor=0.76, align=True)
+
+                left = sp.row(align=True)
+                left.alignment = "LEFT"
+                left.active = is_sel or int(node.get("baked_count", 0)) > 0
+                lbl = f"{node.get('tree_prefix', '')}{node.get('display_label', node['label'])}"
+                op_sel = left.operator(
+                    "fdt.applebite_select_pass",
+                    text=lbl,
+                    icon="RADIOBUT_ON" if is_sel else "NONE",
+                    depress=is_sel,
+                    emboss=is_sel,
+                )
+                op_sel.session_id = node["session_id"]
+
+                right = sp.row(align=True)
+                right.alignment = "RIGHT"
+                op_edit = right.operator(
+                    "fdt.applebite_reedit",
+                    text="",
+                    **icons.icon_kw("rename_pen", "GREASEPENCIL"),
+                )
+                op_edit.session_id = node["session_id"]
+
+                op_undo = right.operator(
+                    "fdt.applebite_undo_pass",
+                    text="",
+                    icon="LOOP_BACK",
+                )
+                op_undo.session_id = node["session_id"]
+
+            hbox.separator(factor=0.35)
+            foot = hbox.row(align=True)
+            op_frz = foot.operator(
+                "fdt.applebite_freeze_history",
+                text="Freeze",
+                icon="FREEZE",
+            )
+            op_frz.session_id = root_id
+
+            sub_rst = foot.row(align=True)
+            sub_rst.alert = True
+            op_rst = sub_rst.operator(
+                "fdt.applebite_reset_original",
+                text="Reset",
+                **icons.icon_kw("trash_red", "TRASH"),
+            )
+            op_rst.session_id = info["session_id"]
+        return
+
+    # Nothing cut selected: show compact browser of all cut buildings in the scene
+    families = apple_bite.list_cut_families(scene)
+    if not families:
+        return
+    hbox = layout.box()
+    hdr = hbox.row(align=True)
+    hdr.alignment = "LEFT"
+    hdr.prop(
+        settings,
+        "ui_show_cut_history",
+        text=f"Cut History ({len(families)})",
+        icon="TRIA_DOWN" if show_hist else "TRIA_RIGHT",
+        emboss=False,
+    )
+    if show_hist:
+        col_fam = hbox.column(align=True)
+        for fam in families:
+            row = col_fam.row(align=True)
+            op_sel = row.operator(
+                "fdt.applebite_focus_family",
+                text=f"{fam['root_id'][:14]} · {fam['pass_count']}p ({fam['baked_count']})",
+                icon="OUTLINER_COLLECTION",
+            )
+            op_sel.root_session_id = fam["root_id"]
+
+            op_frz = row.operator(
+                "fdt.applebite_freeze_history",
+                text="",
+                icon="FREEZE",
+            )
+            op_frz.session_id = fam["root_id"]
+
+            sub_rst = row.row(align=True)
+            sub_rst.alert = True
+            op_rst = sub_rst.operator(
+                "fdt.applebite_reset_original",
+                text="",
+                **icons.icon_kw("trash_red", "TRASH"),
+            )
+            op_rst.session_id = fam["root_id"]
+
+
 class FDT_PT_main_panel(bpy.types.Panel):
     bl_label = "FullDestruc"
     bl_idname = "FDT_PT_main_panel"
@@ -331,7 +452,7 @@ class FDT_PT_main_panel(bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         settings = scene.fdt_settings
-        session = load_session(scene)
+        session = load_session_readonly(scene)
 
         # Zen UV-style left vertical tool rail with tight fixed width (zero wasted gutter)
         body = layout.row(align=False)
@@ -448,17 +569,19 @@ class FDT_PT_main_panel(bpy.types.Panel):
             btn_txt = "Resume Cut" if mode == "REEDIT" else ("Start Cut" if mode == "START" else "Select Mesh")
             row.operator("fdt.applebite_smart_start", text=btn_txt, **btn_ico)
 
-        # Destructive Reset (only on already-cut pieces)
+        # Destructive Reset & Cut History (Selected Piece Tree or Scene Building Browser)
+        settings = context.scene.fdt_settings
         show_applied_tools = mode in ("BOTH", "REEDIT") and bool(info["session_id"])
-        if show_applied_tools:
-            row_reset = layout.row()
-            row_reset.alert = True
-            op_reset = row_reset.operator(
-                "fdt.applebite_reset_original",
-                text="Reset to Original",
-                **icons.icon_kw("trash_red", "TRASH"),
+
+        if apple_bite.has_legacy_sessions(context.scene):
+            mig_row = layout.row(align=True)
+            mig_row.operator(
+                "fdt.applebite_migrate_legacy",
+                text="Organize Old Cuts",
+                icon="FILE_REFRESH",
             )
-            op_reset.session_id = info["session_id"]
+
+        _draw_cut_history(layout, context, settings, info, show_applied_tools)
 
         # Compact Post-Cut Tools
         active_obj = context.active_object
@@ -466,7 +589,6 @@ class FDT_PT_main_panel(bpy.types.Panel):
             o.type == "MESH" for o in context.selected_objects
         )
         if show_applied_tools or has_mesh:
-            settings = context.scene.fdt_settings
             draw_cut_material_row(layout, settings, text="")
             tools = layout.row(align=True)
             if show_applied_tools:

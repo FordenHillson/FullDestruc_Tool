@@ -932,6 +932,314 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     assert len(scene.fdt_settings.cutter_layer_items) == 4
 
 
+def test_24_reedit_performance_no_quadratic_lag_and_single_submit():
+    """Re-edit on a populated scene must not incur O(N^2) per-frame lag or double async submits."""
+    import time
+    from FullDestruc_Tool.core import live_sync
+    from FullDestruc_Tool.ui import cutter_gizmo
+
+    _reset_scene()
+    ctx = bpy.context
+    scene = ctx.scene
+
+    # Populate 500 background scene objects so reedit_hidden_names is non-trivial
+    bg_mesh = bpy.data.meshes.new("BG_Prop_Mesh")
+    bg_mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    bg_objs = []
+    for i in range(500):
+        o = bpy.data.objects.new(f"BG_Prop_{i:04d}", bg_mesh)
+        scene.collection.objects.link(o)
+        bg_objs.append(o)
+
+    bldg = _make_box("PerfBuilding", scale=(4.0, 4.0, 4.0))
+    apple_bite.safe_select_objects(ctx, [bldg], active=bldg)
+
+    ok, msg, sess = apple_bite.enter_session(ctx)
+    assert ok and sess is not None, msg
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx)
+    assert ok and cutter is not None, msg
+    for _ in range(50):
+        if live_sync._gpu_poll_timer() is None:
+            break
+        time.sleep(0.01)
+
+    ok, msg, baked = apple_bite.apply_session(ctx)
+    assert ok and baked, msg
+
+    # Track async job submissions during resume_session (must be exactly 1, not 2!)
+    submit_count = 0
+    orig_submit_delta = apple_bite.submit_rust_session_async_delta
+
+    def _counting_submit(*args, **kwargs):
+        nonlocal submit_count
+        submit_count += 1
+        return orig_submit_delta(*args, **kwargs)
+
+    apple_bite.submit_rust_session_async_delta = _counting_submit
+    try:
+        apple_bite.safe_select_objects(ctx, [baked[0]], active=baked[0])
+        ok, msg, sess2 = apple_bite.resume_session(ctx, sess.session_id)
+    finally:
+        apple_bite.submit_rust_session_async_delta = orig_submit_delta
+
+    assert ok and sess2 is not None, msg
+    assert len(sess2.reedit_hidden_names) >= 500, f"Expected >=500 isolated objects, got {len(sess2.reedit_hidden_names)}"
+    assert submit_count <= 1, f"Expected at most 1 async submit on resume_session, got {submit_count}"
+
+    # Verify per-frame hot-path calls stay sub-millisecond even with 500+ reedit_hidden_names
+    N = 100
+    t0 = time.perf_counter()
+    for _ in range(N):
+        assert session.has_active_session(scene) is True
+        cutter_gizmo.FDT_GGT_cutter_gear.poll(ctx)
+        apple_bite.get_apply_preview_summary(scene)
+    per_tick_ms = (time.perf_counter() - t0) * 1000.0 / N
+    assert per_tick_ms < 2.0, f"Per-frame Re-edit hot path too slow: {per_tick_ms:.2f} ms/tick"
+
+    # Verify O(N) load_session(scene) is also fast (< 2 ms)
+    t0 = time.perf_counter()
+    for _ in range(20):
+        loaded = session.load_session(scene)
+        assert loaded is not None
+    load_ms = (time.perf_counter() - t0) * 1000.0 / 20
+    assert load_ms < 2.0, f"load_session too slow with 500 hidden objects: {load_ms:.2f} ms"
+
+    # Verify Exit restores all 500 background objects cleanly
+    ok, msg = apple_bite.exit_session(ctx)
+    assert ok, msg
+    still_hidden = [o.name for o in bg_objs if o.hide_get()]
+    assert not still_hidden, f"Expected all background objects restored, {len(still_hidden)} still hidden"
+
+
+def test_25_unified_collection_hierarchy_and_ephemeral_active() -> None:
+    """Verify _FDT_History + single FDT_Final_<Root> across Cut Further passes and ephemeral _FDT_Active cleanup."""
+    _reset_scene()
+    ctx = bpy.context
+    wall = _make_box("Tower_A", location=(0, 0, 0), scale=(6, 0.5, 3))
+
+    # Pass 1: Enter -> _FDT_Active exists, _FDT_History is excluded
+    ok, msg, sess1 = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and sess1 is not None, msg
+    assert bpy.data.collections.get(session.ACTIVE_ROOT_NAME) is not None
+    hist_root = bpy.data.collections.get(session.HISTORY_ROOT_NAME)
+    assert hist_root is not None
+    hist_lc = vault.find_layer_collection(ctx.view_layer, hist_root)
+    assert hist_lc is not None and hist_lc.exclude is True
+
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, zone="A")
+    assert ok, msg
+    ok, msg, baked1 = apple_bite.apply_session(ctx)
+    assert ok and len(baked1) == 2, msg
+
+    # After Apply: _FDT_Active, Results, Pieces must be completely deleted!
+    assert bpy.data.collections.get(session.ACTIVE_ROOT_NAME) is None, "_FDT_Active should be removed after Apply"
+    assert bpy.data.collections.get(sess1.results_col_name) is None, "Results col should be deleted after Apply"
+    assert bpy.data.collections.get(sess1.pieces_col_name) is None, "Pieces col should be deleted after Apply"
+
+    # Only 2 top-level FDT collections: FDT_Final_<Root> and _FDT_History
+    top_fdt = [c.name for c in ctx.scene.collection.children if "FDT" in c.name]
+    assert set(top_fdt) == {f"FDT_Final_{sess1.session_id}", session.HISTORY_ROOT_NAME}, f"Unexpected top cols: {top_fdt}"
+
+    # Pass 2 (Cut Further) on main cut piece
+    main_cut = next(o for o in baked1 if o.name.endswith("_Cut"))
+    ok, msg, sess2 = apple_bite.enter_session(ctx, target_objects=[main_cut])
+    assert ok and sess2 is not None, msg
+    assert sess2.root_session_id == sess1.session_id
+    assert sess2.parent_session_id == sess1.session_id
+    assert sess2.pass_index == 2
+    assert sess2.final_col_name == sess1.final_col_name
+
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, zone="B")
+    assert ok, msg
+    ok, msg, baked2 = apple_bite.apply_session(ctx)
+    assert ok and len(baked2) == 2, msg
+
+    # Still ONLY ONE FDT_Final_<Root> collection containing Pass 1's Zone A + Pass 2's 2 pieces (= 3 total)!
+    final_cols = [c.name for c in bpy.data.collections if c.name.startswith("FDT_Final_")]
+    assert final_cols == [f"FDT_Final_{sess1.session_id}"], f"Expected single Final col, got {final_cols}"
+    final_col = bpy.data.collections[final_cols[0]]
+    assert len(final_col.objects) == 3, f"Expected 3 active pieces in shared Final, got {[o.name for o in final_col.objects]}"
+    assert bpy.data.collections.get(session.ACTIVE_ROOT_NAME) is None
+
+    # Verify Cut History tree & scene families browser
+    tree = session.get_cut_history_tree(ctx.scene, sess2.session_id)
+    assert tree["root_id"] == sess1.session_id
+    assert [n["session_id"] for n in tree["nodes"]] == [sess1.session_id, sess2.session_id]
+    assert tree["nodes"][1]["depth"] == 1 and tree["nodes"][1]["is_selected"] is True
+
+    families = session.list_cut_families(ctx.scene)
+    assert len(families) == 1 and families[0]["pass_count"] == 2 and families[0]["baked_count"] == 3
+
+
+def test_26_undo_pass_step_back_and_earlier_reedit_rollback() -> None:
+    """Verify stepping back 1 pass and safe earlier-pass Re-edit with descendant rollback."""
+    _reset_scene()
+    ctx = bpy.context
+    wall = _make_box("StepBack_Wall", location=(0, 0, 0), scale=(8, 0.5, 3))
+
+    # Pass 1 -> Pass 2 -> Pass 3
+    ok, _, s1 = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and s1 is not None
+    apple_bite.add_box_cutter(ctx, location=(-2.5, 0, 0), size=1.2, zone="A")
+    ok, _, b1 = apple_bite.apply_session(ctx)
+    assert ok and len(b1) == 2
+
+    cut1 = next(o for o in b1 if o.name.endswith("_Cut"))
+    ok, _, s2 = apple_bite.enter_session(ctx, target_objects=[cut1])
+    assert ok and s2 is not None
+    apple_bite.add_box_cutter(ctx, location=(0.0, 0, 0), size=1.2, zone="B")
+    ok, _, b2 = apple_bite.apply_session(ctx)
+    assert ok and len(b2) == 2
+
+    cut2 = next(o for o in b2 if o.name.endswith("_Cut"))
+    ok, _, s3 = apple_bite.enter_session(ctx, target_objects=[cut2])
+    assert ok and s3 is not None
+    apple_bite.add_box_cutter(ctx, location=(2.5, 0, 0), size=1.2, zone="C")
+    ok, _, b3 = apple_bite.apply_session(ctx)
+    assert ok and len(b3) == 2
+
+    final_col = bpy.data.collections[f"FDT_Final_{s1.session_id}"]
+    assert len(final_col.objects) == 4  # Zone A + Zone B + Zone C + Cut3
+
+    # Step back Pass 3 only -> Cut2 returns to FDT_Final, leaving 3 pieces (Zone A, Zone B, Cut2)
+    ok, msg, restored3 = apple_bite.undo_pass(ctx, s3.session_id)
+    assert ok and len(restored3) == 1, msg
+    assert restored3[0].name in final_col.objects
+    assert len(final_col.objects) == 3
+    assert session.load_stored_session_by_id(s3.session_id) is None
+    assert session.load_stored_session_by_id(s2.session_id) is not None
+
+    # Trying to Re-edit Pass 1 WITHOUT rollback_descendants must be safely blocked!
+    ok, msg, res = apple_bite.resume_session(ctx, s1.session_id, rollback_descendants=False)
+    assert not ok and res is None, "Expected Re-edit of Pass 1 to block while Pass 2 exists!"
+
+    # Re-edit Pass 1 WITH rollback_descendants=True cleanly rolls back Pass 2 and opens Pass 1!
+    ok, msg, res = apple_bite.resume_session(ctx, s1.session_id, rollback_descendants=True)
+    assert ok and res is not None and res.session_id == s1.session_id, msg
+    assert session.load_stored_session_by_id(s2.session_id) is None
+    ok, msg, b1_re = apple_bite.apply_session(ctx)
+    assert ok and len(b1_re) == 2, msg
+    assert len(final_col.objects) == 2
+
+
+def test_27_freeze_family_keeps_final_and_clears_history() -> None:
+    """Verify Freeze removes _FDT_History backups & tags while preserving all baked Final meshes."""
+    _reset_scene()
+    ctx = bpy.context
+    wall = _make_box("Freeze_Wall", location=(0, 0, 0), scale=(5, 0.5, 3))
+
+    ok, _, s1 = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and s1 is not None
+    apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.4, zone="A")
+    ok, _, b1 = apple_bite.apply_session(ctx)
+    assert ok and len(b1) == 2
+    baked_names = {o.name for o in b1}
+
+    ok, msg, kept = apple_bite.freeze_family(ctx, s1.session_id)
+    assert ok and kept == 2, msg
+
+    # History completely purged, Final intact and untagged
+    assert bpy.data.collections.get(session.HISTORY_ROOT_NAME) is None
+    assert session.load_stored_session_by_id(s1.session_id) is None
+    final_col = bpy.data.collections.get(f"FDT_Final_{s1.session_id}")
+    assert final_col is not None
+    assert {o.name for o in final_col.objects} == baked_names
+    for obj in final_col.objects:
+        assert session.OBJ_SESSION_ID_PROP not in obj
+
+
+def test_28_migrate_legacy_collections_to_new_structure() -> None:
+    """Verify 1-click migration consolidates legacy FDT_Bite_* + scattered FDT_Final_* into _FDT_History + 1 Final."""
+    _reset_scene()
+    ctx = bpy.context
+    import json
+
+    # Synthesize a 2-pass legacy setup (FDT_Bite_OldBldg + FDT_Final_OldBldg -> FDT_Bite_OldBldg_A + FDT_Final_OldBldg_A)
+    orig = _make_box("OldBldg", location=(0, 0, 0), scale=(4, 0.5, 3))
+    bite1 = vault.get_or_create_collection("FDT_Bite_OldBldg", parent=ctx.scene.collection)
+    v1 = vault.create_vault_collection(ctx.view_layer, "OldBldg", parent_col=bite1)
+    c1_col = vault.get_or_create_collection("FDT_Cutters_OldBldg", parent=bite1)
+    r1_col = vault.get_or_create_collection("FDT_Results_OldBldg", parent=bite1)
+    p1_col = vault.get_or_create_collection("FDT_Pieces_OldBldg", parent=bite1)
+    vault.store_originals_in_vault(ctx.view_layer, v1, [orig])
+    c1 = _make_box("Cutter_Old_A", location=(-1, 0, 0), scale=(1, 1, 1))
+    c1["fdt_is_cutter"] = True
+    c1["fdt_cutter_zone"] = "A"
+    vault.move_object_to_collection(c1, c1_col)
+
+    fin1 = vault.get_or_create_collection("FDT_Final_OldBldg", parent=ctx.scene.collection)
+    p1_cut = _make_box("OldBldg_Cut", location=(1, 0, 0), scale=(2, 0.5, 3))
+    p1_cut[session.OBJ_SESSION_ID_PROP] = "OldBldg"
+    vault.move_object_to_collection(p1_cut, fin1)
+    p1_zoneA = _make_box("OldBldg_FDST_ID-A", location=(-1, 0, 0), scale=(1, 0.5, 3))
+    p1_zoneA[session.OBJ_SESSION_ID_PROP] = "OldBldg"
+
+    s1 = session.AppleBiteSession(
+        session_id="OldBldg",
+        root_col_name=bite1.name,
+        vault_col_name=v1.name,
+        cutters_col_name=c1_col.name,
+        results_col_name=r1_col.name,
+        pieces_col_name=p1_col.name,
+        final_col_name=fin1.name,
+        target_names=[orig.name],
+        cutters=[session.CutterEntry(name=c1.name, zone="A")],
+    )
+    bite1[session.SESSION_COL_META_PROP] = json.dumps(s1.to_dict())
+
+    # Legacy Pass 2 (Cut Further on p1_zoneA)
+    bite2 = vault.get_or_create_collection("FDT_Bite_OldBldg_A", parent=ctx.scene.collection)
+    v2 = vault.create_vault_collection(ctx.view_layer, "OldBldg_A", parent_col=bite2)
+    c2_col = vault.get_or_create_collection("FDT_Cutters_OldBldg_A", parent=bite2)
+    r2_col = vault.get_or_create_collection("FDT_Results_OldBldg_A", parent=bite2)
+    p2_col = vault.get_or_create_collection("FDT_Pieces_OldBldg_A", parent=bite2)
+    vault.store_originals_in_vault(ctx.view_layer, v2, [p1_zoneA])
+    c2 = _make_box("Cutter_Old_B", location=(-1, 0, 0.5), scale=(0.5, 1, 1))
+    c2["fdt_is_cutter"] = True
+    c2["fdt_cutter_zone"] = "B"
+    vault.move_object_to_collection(c2, c2_col)
+
+    fin2 = vault.get_or_create_collection("FDT_Final_OldBldg_A", parent=ctx.scene.collection)
+    p2_b = _make_box("OldBldg_FDST_ID-B", location=(-1, 0, 0.5), scale=(0.5, 0.5, 1))
+    p2_b[session.OBJ_SESSION_ID_PROP] = "OldBldg_A"
+    vault.move_object_to_collection(p2_b, fin2)
+
+    s2 = session.AppleBiteSession(
+        session_id="OldBldg_A",
+        root_col_name=bite2.name,
+        vault_col_name=v2.name,
+        cutters_col_name=c2_col.name,
+        results_col_name=r2_col.name,
+        pieces_col_name=p2_col.name,
+        final_col_name=fin2.name,
+        target_names=[p1_zoneA.name],
+        cutters=[session.CutterEntry(name=c2.name, zone="B")],
+    )
+    bite2[session.SESSION_COL_META_PROP] = json.dumps(s2.to_dict())
+
+    assert session.has_legacy_sessions(ctx.scene) is True
+
+    # Run 1-click migration!
+    ok, msg, count = apple_bite.migrate_legacy_sessions(ctx)
+    assert ok and count == 2, msg
+    assert session.has_legacy_sessions(ctx.scene) is False
+    assert bpy.data.collections.get("FDT_Bite_OldBldg") is None
+    assert bpy.data.collections.get("FDT_Bite_OldBldg_A") is None
+    assert bpy.data.collections.get("FDT_Final_OldBldg_A") is None
+    assert bpy.data.collections.get("FDT_Results_OldBldg") is None
+    assert bpy.data.collections.get("FDT_Pieces_OldBldg_A") is None
+
+    # All active baked pieces consolidated into FDT_Final_OldBldg
+    unified_final = bpy.data.collections.get("FDT_Final_OldBldg")
+    assert unified_final is not None
+    assert {o.name for o in unified_final.objects} == {"OldBldg_Cut", "OldBldg_FDST_ID-B"}
+
+    # Step back Pass 2 works seamlessly on migrated history!
+    ok, msg, restored = apple_bite.undo_pass(ctx, "OldBldg_A")
+    assert ok and len(restored) == 1 and restored[0].name == "OldBldg_FDST_ID-A", msg
+    assert {o.name for o in unified_final.objects} == {"OldBldg_Cut", "OldBldg_FDST_ID-A"}
+
+
 ALL_TESTS = [
     test_1_enter_exit_cancel_lifecycle,
     test_2_multi_object_cutting_and_zone_tagging,
@@ -956,4 +1264,9 @@ ALL_TESTS = [
     test_21_set_zone_renames_cutter_and_active_zone_dropdown,
     test_22_user_driven_rename_tool,
     test_23_next_box_spawns_cube_and_duplicate_cutter,
+    test_24_reedit_performance_no_quadratic_lag_and_single_submit,
+    test_25_unified_collection_hierarchy_and_ephemeral_active,
+    test_26_undo_pass_step_back_and_earlier_reedit_rollback,
+    test_27_freeze_family_keeps_final_and_clears_history,
+    test_28_migrate_legacy_collections_to_new_structure,
 ]

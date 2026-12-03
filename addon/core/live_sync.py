@@ -65,6 +65,18 @@ def _cancel_imposter_settle() -> None:
 
 
 @contextmanager
+def suppress_depsgraph():
+    """Temporarily ignore depsgraph_update_post without tearing down active GPU preview."""
+    global _IS_SYNCING
+    prev = _IS_SYNCING
+    _IS_SYNCING = True
+    try:
+        yield
+    finally:
+        _IS_SYNCING = prev
+
+
+@contextmanager
 def suspend():
     """Temporarily pause live depsgraph syncing and end any active GPU preview."""
     global _IS_SYNCING, _GPU_POLL_ACTIVE

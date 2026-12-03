@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 
 from ..core import apple_bite
-from ..core.session import has_active_session, load_session
+from ..core.session import has_active_session, load_session_readonly
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
 
@@ -59,7 +59,7 @@ class FDT_OT_quick_popup(bpy.types.Operator):
 
         rough_row = layout.row(align=True)
         rough_row.prop(settings, "enable_rough", text="Rough Cut Edge", **icons.icon_kw("rough_edge", "MOD_DISPLACE"))
-        session = load_session(context.scene)
+        session = load_session_readonly(context.scene)
         target_cutter, target_is_rough = apple_bite.get_active_rough_cutter(context, session)
         any_rough = settings.enable_rough or (session is not None and any(c.rough for c in session.cutters))
         if any_rough:

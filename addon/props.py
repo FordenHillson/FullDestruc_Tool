@@ -571,6 +571,11 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         description="Show or collapse the Cutter Layers list",
         default=False,
     )
+    ui_show_cut_history: BoolProperty(
+        name="Cut History",
+        description="เปิดหรือยุบรายการประวัติการตัด (Cut History)",
+        default=True,
+    )
     show_viewport_dock: BoolProperty(
         name="Viewport Action Dock",
         description="Show a minimal floating toolbar along the bottom edge of the 3D Viewport while working",

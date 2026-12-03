@@ -22,11 +22,22 @@ from .geonodes import (
     set_modifier_socket,
 )
 from .session import (
+    ACTIVE_ROOT_NAME,
+    HISTORY_GROUP_PREFIX,
+    HISTORY_ROOT_NAME,
+    LEGACY_BITE_PREFIX,
     OBJ_SESSION_ID_PROP,
+    PASS_COL_PREFIX,
+    SESSION_COL_META_PROP,
     AppleBiteSession,
     CutterEntry,
+    _build_family_graph,
     collect_related_session_family,
     find_session_id_for_object,
+    get_cut_history_tree,
+    get_descendant_sessions,
+    has_legacy_sessions,
+    list_cut_families,
     load_all_stored_sessions,
     load_session,
     load_session_readonly,
@@ -37,6 +48,8 @@ from .vault import (
     create_vault_collection,
     get_or_create_collection,
     move_object_to_collection,
+    relink_collection,
+    remove_collection_if_empty,
     restore_originals_from_vault,
     set_collection_excluded,
     set_collection_hidden,
@@ -408,7 +421,7 @@ def compute_targets_center(targets: Iterable[bpy.types.Object]) -> Vector:
 
 def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
     """Return a clean pre-Apply summary of what meshes & zones will be created."""
-    session = load_session(scene)
+    session = load_session_readonly(scene)
     if session is None:
         return {"main_count": 0, "zone_counts": {}, "active_cutters": 0, "muted_cutters": 0}
 
@@ -416,12 +429,13 @@ def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
     keep_res = bool(settings.apply_keep_result) if settings else True
     keep_pcs = bool(settings.apply_keep_pieces) if settings else True
 
-    target_count = len(session.get_target_objects())
+    existing_names = set(bpy.data.objects.keys())
+    target_count = sum(1 for n in session.target_names if n in existing_names)
     zone_counts: dict[str, int] = {}
     active_c = 0
     muted_c = 0
     for entry in session.cutters:
-        if entry.name not in bpy.data.objects:
+        if entry.name not in existing_names:
             continue
         if entry.muted:
             muted_c += 1
@@ -678,12 +692,118 @@ def _create_working_copy(
     return obj
 
 
+def _ensure_history_pass_containers(
+    view_layer: bpy.types.ViewLayer,
+    scene: bpy.types.Scene,
+    root_session_id: str,
+    session_id: str,
+) -> tuple[bpy.types.Collection, bpy.types.Collection, bpy.types.Collection, bpy.types.Collection]:
+    """Ensure _FDT_History / FDT_Hist_<Root> / FDT_Pass_<sid> / FDT_Vault_<sid> exist and stay excluded."""
+    history_root = get_or_create_collection(HISTORY_ROOT_NAME, parent=scene.collection, color_tag="COLOR_01")
+    hist_group = get_or_create_collection(
+        f"{HISTORY_GROUP_PREFIX}{root_session_id}",
+        parent=history_root,
+        color_tag="COLOR_02",
+    )
+    pass_col = get_or_create_collection(
+        f"{PASS_COL_PREFIX}{session_id}",
+        parent=hist_group,
+        color_tag="COLOR_02",
+    )
+    vault_col = create_vault_collection(view_layer, session_id, parent_col=pass_col)
+    set_collection_excluded(view_layer, history_root, True)
+    return history_root, hist_group, pass_col, vault_col
+
+
+def _ensure_active_workspace(
+    view_layer: bpy.types.ViewLayer,
+    scene: bpy.types.Scene,
+    session_id: str,
+    existing_cutters_col: bpy.types.Collection | None = None,
+) -> tuple[bpy.types.Collection, bpy.types.Collection, bpy.types.Collection, bpy.types.Collection]:
+    """Create ephemeral _FDT_Active workspace for live editing (Results + Pieces + active Cutters)."""
+    active_root = get_or_create_collection(ACTIVE_ROOT_NAME, parent=scene.collection, color_tag="COLOR_03")
+    set_collection_excluded(view_layer, active_root, False)
+
+    if existing_cutters_col is not None:
+        cutters_col = existing_cutters_col
+        relink_collection(cutters_col, active_root)
+    else:
+        cutters_col = get_or_create_collection(f"FDT_Cutters_{session_id}", parent=active_root, color_tag="COLOR_03")
+    set_collection_excluded(view_layer, cutters_col, False)
+
+    results_col = get_or_create_collection(f"FDT_Results_{session_id}", parent=active_root, color_tag="COLOR_05")
+    pieces_col = get_or_create_collection(f"FDT_Pieces_{session_id}", parent=active_root, color_tag="COLOR_06")
+    set_collection_excluded(view_layer, results_col, False)
+    set_collection_excluded(view_layer, pieces_col, False)
+    return active_root, cutters_col, results_col, pieces_col
+
+
+def _teardown_active_workspace(
+    view_layer: bpy.types.ViewLayer,
+    session: AppleBiteSession,
+    park_cutters_in_pass: bool = True,
+) -> None:
+    """Remove ephemeral Results/Pieces/_FDT_Active and return Cutters back under the Pass history collection."""
+    cols = session.get_collections()
+    root_col = cols.get("root")
+    vault_col = cols.get("vault")
+    cutters_col = cols.get("cutters")
+
+    # 1. Always delete ephemeral working objects & collections (rebuilt from Vault + Cutters on Re-edit)
+    for key in ("results", "pieces"):
+        col = cols.get(key)
+        if col is None:
+            continue
+        _remove_objects_in_collection(col)
+        try:
+            bpy.data.collections.remove(col)
+        except ReferenceError:
+            pass
+
+    # 2. Park Cutters back inside the Pass collection and keep History excluded
+    if park_cutters_in_pass and cutters_col is not None and root_col is not None:
+        relink_collection(cutters_col, root_col)
+        set_collection_hidden(view_layer, cutters_col, True)
+
+    if vault_col is not None:
+        set_collection_hidden(view_layer, vault_col, True)
+
+    if session.is_legacy:
+        if root_col is not None:
+            set_collection_excluded(view_layer, root_col, True)
+    else:
+        history_root = bpy.data.collections.get(HISTORY_ROOT_NAME)
+        if history_root is not None:
+            set_collection_excluded(view_layer, history_root, True)
+
+    # 3. Clean up _FDT_Active container if empty
+    remove_collection_if_empty(bpy.data.collections.get(ACTIVE_ROOT_NAME))
+
+
+def _remove_session_baked_objects(
+    final_col: bpy.types.Collection | None,
+    session_id: str,
+    include_untagged: bool = False,
+) -> int:
+    """Remove ONLY baked objects in final_col belonging to session_id (preserving sibling passes)."""
+    if final_col is None:
+        return 0
+    removed = 0
+    for obj in list(final_col.objects):
+        owner_sid = str(obj.get(OBJ_SESSION_ID_PROP, "") or "")
+        if owner_sid == session_id or (include_untagged and not owner_sid):
+            _remove_object_and_orphan_mesh(obj)
+            removed += 1
+    return removed
+
+
 def enter_session(
     context: bpy.types.Context,
     target_objects: list[bpy.types.Object] | None = None,
     session_id: str | None = None,
 ) -> tuple[bool, str, AppleBiteSession | None]:
-    """Start a new Apple Bite v2.1 session on 1 or multiple mesh objects."""
+    """Start a new Apple Bite session on 1 or multiple mesh objects (unified _FDT_History + 1 Final per Root)."""
     scene = context.scene
     existing = load_session(scene)
     if existing is not None:
@@ -703,24 +823,53 @@ def enter_session(
     # Ensure matrix_world is up-to-date before cloning transforms
     context.view_layer.update()
 
+    # Detect whether this is a Cut Further pass on already-baked piece(s)
+    parent_sid = ""
+    root_sid = ""
+    pass_index = 1
+    inherited_final_col = ""
+    for orig in valid_targets:
+        found = find_session_id_for_object(orig)
+        if found:
+            parent_sid = found
+            parent_sess = load_stored_session_by_id(found)
+            if parent_sess is not None:
+                root_ids, family_ids = collect_related_session_family(scene, found)
+                root_sid = root_ids[0] if root_ids else parent_sess.effective_root_id
+                all_s = load_all_stored_sessions(scene)
+                max_p = max((all_s[fid].pass_index for fid in family_ids if fid in all_s), default=1)
+                pass_index = max_p + 1
+                root_s = all_s.get(root_sid) or parent_sess
+                inherited_final_col = root_s.final_col_name or f"{FINAL_ROOT_PREFIX}{root_sid}"
+            break
+
     if session_id is None:
         base = _sanitize_id(valid_targets[0].name)
         session_id = base
         counter = 1
-        while f"{BITE_ROOT_PREFIX}{session_id}" in bpy.data.collections:
+        while (
+            f"{PASS_COL_PREFIX}{session_id}" in bpy.data.collections
+            or f"{BITE_ROOT_PREFIX}{session_id}" in bpy.data.collections
+            or f"FDT_Vault_{session_id}" in bpy.data.collections
+        ):
             counter += 1
             session_id = f"{base}_{counter:02d}"
 
-    root_col = get_or_create_collection(f"{BITE_ROOT_PREFIX}{session_id}", parent=scene.collection, color_tag="COLOR_02")
-    vault_col = create_vault_collection(context.view_layer, session_id, parent_col=root_col)
-    cutters_col = get_or_create_collection(f"FDT_Cutters_{session_id}", parent=root_col, color_tag="COLOR_03")
-    results_col = get_or_create_collection(f"FDT_Results_{session_id}", parent=root_col, color_tag="COLOR_05")
-    pieces_col = get_or_create_collection(f"FDT_Pieces_{session_id}", parent=root_col, color_tag="COLOR_06")
+    if not root_sid:
+        root_sid = session_id
+    final_col_name = inherited_final_col or f"{FINAL_ROOT_PREFIX}{root_sid}"
 
-    # Store originals safely in the protected vault (hidden)
+    _hist_root, _hist_group, pass_col, vault_col = _ensure_history_pass_containers(
+        context.view_layer, scene, root_sid, session_id
+    )
+    _active_root, cutters_col, results_col, pieces_col = _ensure_active_workspace(
+        context.view_layer, scene, session_id
+    )
+
+    # Store originals safely in the protected vault (hidden inside _FDT_History)
     store_originals_in_vault(context.view_layer, vault_col, valid_targets)
 
-    # Create working Result objects for each target
+    # Create working Result objects for each target inside _FDT_Active
     result_objs: list[bpy.types.Object] = []
     for orig in valid_targets:
         res_name = f"FDT_Res_{orig.name}"[:MAX_BLENDER_NAME]
@@ -729,14 +878,18 @@ def enter_session(
 
     session = AppleBiteSession(
         session_id=session_id,
-        root_col_name=root_col.name,
+        root_col_name=pass_col.name,
         vault_col_name=vault_col.name,
         cutters_col_name=cutters_col.name,
         results_col_name=results_col.name,
         pieces_col_name=pieces_col.name,
-        final_col_name=f"{FINAL_ROOT_PREFIX}{session_id}",
+        final_col_name=final_col_name,
         target_names=[obj.name for obj in valid_targets],
         cutters=[],
+        root_session_id=root_sid,
+        parent_session_id=parent_sid,
+        pass_index=pass_index,
+        is_legacy=False,
     )
     save_session(scene, session)
     profiler.record_marker("ENTER_SESSION", f"{session_id} ({len(valid_targets)} targets)")
@@ -750,13 +903,10 @@ _REEDIT_KEEP_VISIBLE_TYPES = frozenset({"CAMERA", "LIGHT", "LIGHT_PROBE"})
 
 
 def _collect_session_objects(session: AppleBiteSession) -> set[bpy.types.Object]:
-    """Return every Blender object belonging to any collection of `session`."""
+    """Return every working/cutter/vault Blender object belonging to `session` (excludes shared Final)."""
     cols = session.get_collections()
     objs: set[bpy.types.Object] = set()
-    root_col = cols.get("root")
-    if root_col is not None:
-        objs.update(root_col.all_objects)
-    for key in ("cutters", "results", "pieces", "vault", "final"):
+    for key in ("cutters", "results", "pieces", "vault"):
         col = cols.get(key)
         if col is not None:
             objs.update(col.all_objects)
@@ -800,10 +950,10 @@ def _restore_reedit_hidden_objects(session: AppleBiteSession | None) -> int:
     """Restore visibility of all non-session objects temporarily hidden when entering Re-edit."""
     if session is None or not session.reedit_hidden_names:
         return 0
+    hidden_set = set(session.reedit_hidden_names)
     restored = 0
-    for name in list(session.reedit_hidden_names):
-        obj = bpy.data.objects.get(name)
-        if obj is None:
+    for obj in bpy.data.objects:
+        if obj.name not in hidden_set:
             continue
         try:
             obj.hide_set(False)
@@ -817,40 +967,62 @@ def _restore_reedit_hidden_objects(session: AppleBiteSession | None) -> int:
 def resume_session(
     context: bpy.types.Context,
     session_id: str,
+    rollback_descendants: bool = False,
 ) -> tuple[bool, str, AppleBiteSession | None]:
-    """Re-open an exited or already-applied Apple Bite session for further editing.
+    """Re-open an exited or already-applied Apple Bite pass for further editing.
 
-    Temporarily hides FDT_Final_<id> (if present) and all other non-session objects
-    so the user sees ONLY the re-edited object(s), while keeping FDT_Vault_<id>
-    strictly hidden & protected.
+    If child Cut Further passes exist on top of this pass:
+    - When `rollback_descendants=False`, blocks safely and reports the child count.
+    - When `rollback_descendants=True`, cleanly rolls back descendant passes bottom-up first.
     """
     scene = context.scene
     sess = load_stored_session_by_id(session_id)
     if sess is None:
         return False, f"Cut session data for '{session_id}' not found", None
 
+    descendants = get_descendant_sessions(scene, session_id)
+    if descendants:
+        if not rollback_descendants:
+            return (
+                False,
+                f"งานตัด '{session_id}' มี Cut Further ต่อยอดอยู่ {len(descendants)} ขั้น — กรุณายืนยันการย้อนขั้นลูกก่อนแก้ไข",
+                None,
+            )
+        for dsid in descendants:
+            undo_pass(context, dsid, _allow_descendants=False)
+        sess = load_stored_session_by_id(session_id)
+        if sess is None:
+            return False, f"ไม่พบข้อมูลงานตัด '{session_id}' หลังย้อนขั้นลูก", None
+
     prev_active = load_session(scene)
     if prev_active is not None and prev_active.session_id != sess.session_id:
         _restore_reedit_hidden_objects(prev_active)
+        _teardown_active_workspace(context.view_layer, prev_active, park_cutters_in_pass=True)
 
     cols = sess.get_collections()
-    # Exclude & hide baked Final collection so user ONLY sees live working cuts (zero overlap!)
-    if cols["final"] is not None:
+    # Exclude & hide baked Final collection during Re-edit so user ONLY sees live working cuts (zero overlap!)
+    if cols.get("final") is not None:
         set_collection_excluded(context.view_layer, cols["final"], True)
 
-    # Un-exclude & show working root + cutters/results/pieces, NEVER touch vault (stays hidden!)
-    if cols["root"] is not None:
-        set_collection_excluded(context.view_layer, cols["root"], False)
-    for key in ("cutters", "results", "pieces"):
-        if cols[key] is not None:
-            set_collection_excluded(context.view_layer, cols[key], False)
-    if cols["vault"] is not None:
+    # Recreate ephemeral _FDT_Active workspace (Results + Pieces + temporarily relinked Cutters)
+    _active_root, cutters_col, results_col, pieces_col = _ensure_active_workspace(
+        context.view_layer,
+        scene,
+        sess.session_id,
+        existing_cutters_col=cols.get("cutters"),
+    )
+    sess.cutters_col_name = cutters_col.name
+    sess.results_col_name = results_col.name
+    sess.pieces_col_name = pieces_col.name
+
+    # Keep vault strictly hidden & protected
+    if cols.get("vault") is not None:
         set_collection_hidden(context.view_layer, cols["vault"], True)
 
-    # Isolate view to ONLY this re-edited session (hide all other visible scene objects)
+    # Isolate view to ONLY this re-edited session (hides baked Final pieces & all other objects)
     _isolate_reedit_session_objects(context, sess)
 
-    # Flush view-layer / depsgraph so newly un-excluded cutters & modifiers evaluate cleanly after reload
+    # Flush view-layer / depsgraph so newly un-excluded cutters & modifiers evaluate cleanly
     context.view_layer.update()
 
     save_session(scene, sess)
@@ -860,8 +1032,8 @@ def resume_session(
     cutters = [c for c, _ in sess.get_valid_cutters(include_muted=True)]
     if cutters:
         safe_select_objects(context, [cutters[-1]], active=cutters[-1])
-    elif cols["results"] is not None:
-        safe_select_objects(context, list(cols["results"].objects))
+    elif results_col is not None:
+        safe_select_objects(context, list(results_col.objects))
 
     return True, f"Re-opened cut session '{session_id}' for editing", sess
 
@@ -1225,7 +1397,8 @@ def rebuild_session(
             live_sync.record_current_cutter_states(scene)
             return True
 
-        context.view_layer.update()
+        with live_sync.suppress_depsgraph():
+            context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()
         use_gpu_mode = (
             not for_apply
@@ -1644,7 +1817,8 @@ def sculpt_existing_cutter_with_mesh_data(
         bool_mod.object = tool_obj
         _set_boolean_solver(bool_mod, prefer="EXACT")
 
-        context.view_layer.update()
+        with live_sync.suppress_depsgraph():
+            context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()
         eval_cutter = cutter.evaluated_get(depsgraph)
         new_mesh = bpy.data.meshes.new_from_object(eval_cutter, depsgraph=depsgraph)
@@ -2895,12 +3069,13 @@ def apply_session(
     pieces_col = cols["pieces"]
 
     final_col = get_or_create_collection(
-        session.final_col_name or f"{FINAL_ROOT_PREFIX}{session.session_id}",
+        session.final_col_name or f"{FINAL_ROOT_PREFIX}{session.effective_root_id}",
         parent=scene.collection,
         color_tag="COLOR_04",
     )
-    # Cleanly overwrite any old baked objects in FDT_Final_<id> (zero duplicates on re-edit!)
-    _remove_objects_in_collection(final_col)
+    session.final_col_name = final_col.name
+    # Scoped overwrite: remove ONLY previous baked objects from THIS pass (preserves sibling passes in shared Final!)
+    _remove_session_baked_objects(final_col, session.session_id, include_untagged=session.is_legacy)
     set_collection_excluded(context.view_layer, final_col, False)
 
     cut_mat = _get_cut_material(scene)
@@ -3084,12 +3259,8 @@ def apply_session(
     # Persist metadata on root_col BEFORE clearing active scene flag so Re-edit works later!
     save_session(scene, session, persist_meta=True)
 
-    # Exclude & hide ALL working collections so ONLY FDT_Final_<id> is visible after Apply!
-    for key in ("cutters", "results", "pieces", "vault"):
-        if cols[key] is not None:
-            set_collection_hidden(context.view_layer, cols[key], True)
-    if root_col is not None:
-        set_collection_excluded(context.view_layer, root_col, True)
+    # Park Cutters inside Pass history, keep _FDT_History excluded, and delete ephemeral Results/Pieces/_FDT_Active!
+    _teardown_active_workspace(context.view_layer, session, park_cutters_in_pass=True)
 
     # Ensure Final collection is visible and ready to focus on
     set_collection_excluded(context.view_layer, final_col, False)
@@ -3120,13 +3291,24 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
         with live_sync.suspend():
             commit_rust_gpu_drag(scene)
 
-    cols = session.get_collections()
-    if cols["vault"] is not None:
-        set_collection_hidden(context.view_layer, cols["vault"], True)
-
     _restore_reedit_hidden_objects(session)
 
     save_session(scene, session, persist_meta=True)
+
+    # If this session already has baked Final pieces, tear down ephemeral _FDT_Active so only Final is visible.
+    # If paused BEFORE first Apply, keep _FDT_Active visible so user can still see & click to Resume!
+    cols = session.get_collections()
+    final_col = cols.get("final")
+    has_baked_self = (
+        final_col is not None
+        and any(str(o.get(OBJ_SESSION_ID_PROP, "")) == session.session_id for o in final_col.objects)
+    )
+    if has_baked_self:
+        _teardown_active_workspace(context.view_layer, session, park_cutters_in_pass=True)
+        set_collection_excluded(context.view_layer, final_col, False)
+    elif cols.get("vault") is not None:
+        set_collection_hidden(context.view_layer, cols["vault"], True)
+
     save_session(scene, None)
     _s_reset = _get_settings(scene)
     if _s_reset is not None and getattr(_s_reset, "preview_display_mode", "ALL") != "ALL":
@@ -3143,20 +3325,48 @@ def _remove_object_and_orphan_mesh(obj: bpy.types.Object) -> None:
         bpy.data.meshes.remove(data)
 
 
+def _prune_empty_fdt_containers(root_ids: Iterable[str] = ()) -> None:
+    """Remove empty _FDT_Active, FDT_Hist_<Root>, and _FDT_History containers."""
+    remove_collection_if_empty(bpy.data.collections.get(ACTIVE_ROOT_NAME))
+    for rid in set(root_ids):
+        if rid:
+            remove_collection_if_empty(bpy.data.collections.get(f"{HISTORY_GROUP_PREFIX}{rid}"))
+    remove_collection_if_empty(bpy.data.collections.get(HISTORY_ROOT_NAME))
+
+
 def _cleanup_session_collections_and_strays(
     session_ids: Iterable[str],
     all_sessions: dict[str, AppleBiteSession],
     keep_objects: set[bpy.types.Object],
+    remove_final_collections: bool = True,
 ) -> None:
-    """Remove all working/final collections and any stray objects belonging to session_ids."""
+    """Remove working/history collections and stray objects belonging to session_ids."""
     sid_set = set(session_ids)
+    root_ids: set[str] = set()
 
     # 1. Remove objects & collections recorded in each session
     for sid in sid_set:
         sess = all_sessions.get(sid)
         if sess is not None:
+            root_ids.add(sess.effective_root_id)
             cols = sess.get_collections()
-            for key in ("results", "pieces", "cutters", "final", "vault", "root"):
+            final_col = cols.get("final")
+            if final_col is not None:
+                if remove_final_collections:
+                    for obj in list(final_col.objects):
+                        if obj not in keep_objects:
+                            _remove_object_and_orphan_mesh(obj)
+                    remove_collection_if_empty(final_col)
+                else:
+                    # Scoped cleanup: delete only objects owned by this session from shared Final
+                    for obj in list(final_col.objects):
+                        if obj in keep_objects:
+                            continue
+                        if str(obj.get(OBJ_SESSION_ID_PROP, "")) == sid:
+                            _remove_object_and_orphan_mesh(obj)
+                    remove_collection_if_empty(final_col)
+
+            for key in ("results", "pieces", "cutters", "vault", "root"):
                 col = cols.get(key)
                 if col is None:
                     continue
@@ -3168,15 +3378,18 @@ def _cleanup_session_collections_and_strays(
                 except ReferenceError:
                     pass
 
-        # Fallback: also remove any FDT_Final_<sid> / FDT_Bite_<sid> by exact name
-        for col_name in (
-            f"{FINAL_ROOT_PREFIX}{sid}",
+        # Fallback: also remove any pass/legacy collections by exact name
+        fallback_names = [
+            f"{PASS_COL_PREFIX}{sid}",
             f"{BITE_ROOT_PREFIX}{sid}",
             f"FDT_Results_{sid}",
             f"FDT_Pieces_{sid}",
             f"FDT_Cutters_{sid}",
             f"FDT_Vault_{sid}",
-        ):
+        ]
+        if remove_final_collections:
+            fallback_names.insert(0, f"{FINAL_ROOT_PREFIX}{sid}")
+        for col_name in fallback_names:
             col = bpy.data.collections.get(col_name)
             if col is None:
                 continue
@@ -3195,16 +3408,26 @@ def _cleanup_session_collections_and_strays(
         if str(obj.get(OBJ_SESSION_ID_PROP, "")) in sid_set:
             _remove_object_and_orphan_mesh(obj)
 
+    # 3. Prune empty containers
+    _prune_empty_fdt_containers(root_ids)
+
 
 def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
-    """Cancel active Apple Bite session, restore its vault originals, and remove working + final collections."""
+    """Cancel active Apple Bite session, restore its vault originals, and clean up only this pass."""
     scene = context.scene
     session = load_session(scene)
     if session is None:
         return False, "No open cut job"
 
     cols = session.get_collections()
-    restored = restore_originals_from_vault(scene, cols["vault"])
+    final_col = cols.get("final")
+    is_child_pass = bool(session.parent_session_id)
+    restore_target = final_col if (is_child_pass and final_col is not None) else scene.collection
+    restored = restore_originals_from_vault(scene, cols["vault"], target_col=restore_target)
+    if not is_child_pass:
+        for obj in restored:
+            if OBJ_SESSION_ID_PROP in obj:
+                del obj[OBJ_SESSION_ID_PROP]
     keep_set = set(restored)
 
     _restore_reedit_hidden_objects(session)
@@ -3213,7 +3436,11 @@ def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
         [session.session_id],
         {session.session_id: session},
         keep_set,
+        remove_final_collections=not is_child_pass,
     )
+
+    if is_child_pass and final_col is not None and final_col.name in bpy.data.collections:
+        set_collection_excluded(context.view_layer, final_col, False)
 
     save_session(scene, None)
     _s_reset = _get_settings(scene)
@@ -3224,6 +3451,259 @@ def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
     context.view_layer.update()
     safe_select_objects(context, restored)
     return True, f"Cancelled the cut job and restored {len(restored)} original(s)"
+
+
+def undo_pass(
+    context: bpy.types.Context,
+    session_id: str,
+    _allow_descendants: bool = True,
+) -> tuple[bool, str, list[bpy.types.Object]]:
+    """Step back 1 pass (and any child Cut Further passes bottom-up), restoring its vaulted inputs cleanly."""
+    scene = context.scene
+    sess = load_stored_session_by_id(session_id)
+    if sess is None:
+        return False, f"ไม่พบงานตัด '{session_id}'", []
+
+    # 1. If this pass has Cut Further descendants, undo them bottom-up first
+    if _allow_descendants:
+        for dsid in get_descendant_sessions(scene, session_id):
+            undo_pass(context, dsid, _allow_descendants=False)
+        sess = load_stored_session_by_id(session_id)
+        if sess is None:
+            return False, f"ไม่พบงานตัด '{session_id}'", []
+
+    # Clear active session if it is the one being undone
+    active_sess = load_session(scene)
+    if active_sess is not None and active_sess.session_id == session_id:
+        _restore_reedit_hidden_objects(active_sess)
+        save_session(scene, None)
+
+    _restore_reedit_hidden_objects(sess)
+
+    cols = sess.get_collections()
+    final_col = cols.get("final")
+    is_child_pass = bool(sess.parent_session_id)
+    if not is_child_pass:
+        # Also check legacy parent inference via vaulted object tags
+        vault_col = cols.get("vault")
+        if vault_col is not None:
+            for obj in vault_col.objects:
+                psid = str(obj.get(OBJ_SESSION_ID_PROP, "") or "")
+                if psid and psid != session_id and load_stored_session_by_id(psid) is not None:
+                    is_child_pass = True
+                    parent_s = load_stored_session_by_id(psid)
+                    if parent_s is not None and parent_s.get_collections().get("final") is not None:
+                        final_col = parent_s.get_collections()["final"]
+                    break
+
+    restore_target = final_col if (is_child_pass and final_col is not None) else scene.collection
+    restored = restore_originals_from_vault(scene, cols.get("vault"), target_col=restore_target)
+    if not is_child_pass:
+        for obj in restored:
+            if OBJ_SESSION_ID_PROP in obj:
+                del obj[OBJ_SESSION_ID_PROP]
+    if restore_target != scene.collection:
+        set_collection_excluded(context.view_layer, restore_target, False)
+
+    keep_set = set(restored)
+    _cleanup_session_collections_and_strays(
+        [session_id],
+        {session_id: sess},
+        keep_set,
+        remove_final_collections=not is_child_pass,
+    )
+
+    rust_bridge.destroy_session(session_id)
+    live_sync.reset_sync_cache(session_id)
+    context.view_layer.update()
+    safe_select_objects(context, restored)
+    return True, f"ย้อนกลับงานตัด '{session_id}' และคืนชิ้นงาน {len(restored)} ชิ้นแล้ว", restored
+
+
+def freeze_family(
+    context: bpy.types.Context,
+    session_id: str,
+) -> tuple[bool, str, int]:
+    """Permanently delete _FDT_History backups & cutters for a building while keeping all Final meshes intact."""
+    scene = context.scene
+    root_ids, family_ids = collect_related_session_family(scene, session_id)
+    if not family_ids:
+        return False, f"ไม่พบงานตัดที่เกี่ยวข้องกับ '{session_id}'", 0
+
+    all_sessions = load_all_stored_sessions(scene)
+    active_sess = load_session(scene)
+    if active_sess is not None and active_sess.session_id in family_ids:
+        return False, "กรุณา Apply หรือ Pause งานตัดที่เปิดอยู่ก่อนกด Freeze", 0
+
+    # 1. Collect all baked objects in the family's Final collection(s) to preserve them
+    kept_finals: set[bpy.types.Object] = set()
+    final_cols: set[bpy.types.Collection] = set()
+    for fid in family_ids:
+        sess = all_sessions.get(fid)
+        if sess is None:
+            continue
+        fcol = sess.get_collections().get("final")
+        if fcol is not None:
+            final_cols.add(fcol)
+            for obj in fcol.objects:
+                kept_finals.add(obj)
+                if OBJ_SESSION_ID_PROP in obj:
+                    del obj[OBJ_SESSION_ID_PROP]
+
+    # 2. Remove all history/vault/cutter/pass collections without touching Final collections
+    root_id_set = set(root_ids)
+    for fid in family_ids:
+        sess = all_sessions.get(fid)
+        if sess is not None:
+            root_id_set.add(sess.effective_root_id)
+            cols = sess.get_collections()
+            for key in ("results", "pieces", "cutters", "vault", "root"):
+                col = cols.get(key)
+                if col is None:
+                    continue
+                for obj in list(col.objects):
+                    if obj not in kept_finals:
+                        _remove_object_and_orphan_mesh(obj)
+                try:
+                    bpy.data.collections.remove(col)
+                except ReferenceError:
+                    pass
+        rust_bridge.destroy_session(fid)
+        live_sync.reset_sync_cache(fid)
+
+    _prune_empty_fdt_containers(root_id_set)
+
+    # Ensure preserved Final collection(s) stay visible
+    for fcol in final_cols:
+        set_collection_excluded(context.view_layer, fcol, False)
+
+    context.view_layer.update()
+    return True, f"Freeze เสร็จแล้ว: ลบประวัติ {len(family_ids)} รอบ (เก็บชิ้นงาน Final ไว้ {len(kept_finals)} ชิ้น)", len(kept_finals)
+
+
+def migrate_legacy_sessions(context: bpy.types.Context) -> tuple[bool, str, int]:
+    """Reorganize legacy FDT_Bite_* and scattered FDT_Final_* collections into _FDT_History + unified FDT_Final_<Root>."""
+    scene = context.scene
+    if load_session(scene) is not None:
+        return False, "กรุณา Apply หรือ Pause งานตัดที่เปิดอยู่ก่อนจัดระเบียบไฟล์เก่า", 0
+
+    all_sessions = load_all_stored_sessions(scene)
+    legacy_sids = [sid for sid, sess in all_sessions.items() if sess.is_legacy]
+    if not legacy_sids:
+        return True, "ไม่พบ Collection แบบเก่าที่ต้องจัดระเบียบ", 0
+
+    parents_map, children_map = _build_family_graph(all_sessions)
+    visited_families: set[str] = set()
+    migrated_count = 0
+
+    for sid in sorted(legacy_sids):
+        if sid in visited_families:
+            continue
+        root_ids, family_ids = collect_related_session_family(scene, sid)
+        if not family_ids:
+            continue
+        visited_families.update(family_ids)
+
+        primary_root = root_ids[0]
+        target_final_col = get_or_create_collection(
+            f"{FINAL_ROOT_PREFIX}{primary_root}",
+            parent=scene.collection,
+            color_tag="COLOR_04",
+        )
+        history_root = get_or_create_collection(HISTORY_ROOT_NAME, parent=scene.collection, color_tag="COLOR_01")
+        hist_group = get_or_create_collection(
+            f"{HISTORY_GROUP_PREFIX}{primary_root}",
+            parent=history_root,
+            color_tag="COLOR_02",
+        )
+
+        # Topological BFS order from root(s) so pass_index = 1, 2, 3...
+        ordered_fids: list[str] = []
+        q = list(root_ids)
+        seen_order: set[str] = set()
+        while q:
+            cur = q.pop(0)
+            if cur in seen_order or cur not in all_sessions:
+                continue
+            seen_order.add(cur)
+            ordered_fids.append(cur)
+            for ch in sorted(children_map.get(cur, ())):
+                if ch not in seen_order:
+                    q.append(ch)
+        for fid in family_ids:
+            if fid not in seen_order:
+                ordered_fids.append(fid)
+
+        for idx, fid in enumerate(ordered_fids, start=1):
+            sess = all_sessions.get(fid)
+            if sess is None:
+                continue
+            cols = sess.get_collections()
+            old_root_col = cols.get("root")
+            vault_col = cols.get("vault")
+            cutters_col = cols.get("cutters")
+            old_final_col = cols.get("final")
+
+            # Create new FDT_Pass_<fid> under _FDT_History / FDT_Hist_<Root>
+            pass_col = get_or_create_collection(
+                f"{PASS_COL_PREFIX}{fid}",
+                parent=hist_group,
+                color_tag="COLOR_02",
+            )
+            if vault_col is not None:
+                relink_collection(vault_col, pass_col)
+                set_collection_hidden(context.view_layer, vault_col, True)
+            if cutters_col is not None:
+                relink_collection(cutters_col, pass_col)
+                set_collection_hidden(context.view_layer, cutters_col, True)
+
+            # Remove ephemeral Results & Pieces left over from legacy sessions
+            for ephem_key in ("results", "pieces"):
+                ecol = cols.get(ephem_key)
+                if ecol is not None:
+                    _remove_objects_in_collection(ecol)
+                    try:
+                        bpy.data.collections.remove(ecol)
+                    except ReferenceError:
+                        pass
+
+            # Consolidate baked Final meshes into the single FDT_Final_<Root>
+            if old_final_col is not None and old_final_col != target_final_col:
+                for obj in list(old_final_col.objects):
+                    if OBJ_SESSION_ID_PROP not in obj:
+                        obj[OBJ_SESSION_ID_PROP] = fid
+                    move_object_to_collection(obj, target_final_col)
+                remove_collection_if_empty(old_final_col)
+            elif old_final_col == target_final_col:
+                for obj in list(target_final_col.objects):
+                    if OBJ_SESSION_ID_PROP not in obj:
+                        obj[OBJ_SESSION_ID_PROP] = fid
+
+            # Remove old FDT_Bite_<fid> container
+            if old_root_col is not None and old_root_col != pass_col:
+                try:
+                    bpy.data.collections.remove(old_root_col)
+                except ReferenceError:
+                    pass
+
+            # Persist updated session metadata on pass_col
+            p_set = sorted(parents_map.get(fid, ()))
+            sess.root_col_name = pass_col.name
+            sess.final_col_name = target_final_col.name
+            sess.root_session_id = primary_root
+            sess.parent_session_id = p_set[0] if p_set else ""
+            sess.pass_index = idx
+            sess.is_legacy = False
+            import json as _json
+
+            pass_col[SESSION_COL_META_PROP] = _json.dumps(sess.to_dict())
+            migrated_count += 1
+
+        set_collection_excluded(context.view_layer, history_root, True)
+        set_collection_excluded(context.view_layer, target_final_col, False)
+
+    context.view_layer.update()
+    return True, f"จัดระเบียบ Collection เก่าทั้งหมด {migrated_count} รอบเข้าโครงสร้างใหม่แล้ว", migrated_count
 
 
 def get_reset_preview_info(scene: bpy.types.Scene | None, session_id: str) -> dict:

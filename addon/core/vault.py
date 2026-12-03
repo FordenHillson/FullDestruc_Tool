@@ -53,6 +53,37 @@ def get_or_create_collection(
     return col
 
 
+def relink_collection(
+    col: bpy.types.Collection | None,
+    new_parent: bpy.types.Collection | None,
+) -> None:
+    """Move a collection exclusively under new_parent without leaving duplicate parent links."""
+    if col is None or new_parent is None:
+        return
+    for scene in list(bpy.data.scenes):
+        sc_root = scene.collection
+        if sc_root != new_parent and col.name in sc_root.children:
+            sc_root.children.unlink(col)
+    for other in list(bpy.data.collections):
+        if other != new_parent and col.name in other.children:
+            other.children.unlink(col)
+    if col.name not in new_parent.children:
+        new_parent.children.link(col)
+
+
+def remove_collection_if_empty(col: bpy.types.Collection | None) -> bool:
+    """Remove col from bpy.data.collections if it has no objects and no child collections."""
+    if col is None:
+        return False
+    try:
+        if len(col.objects) == 0 and len(col.children) == 0:
+            bpy.data.collections.remove(col)
+            return True
+    except ReferenceError:
+        return False
+    return False
+
+
 def move_object_to_collection(
     obj: bpy.types.Object,
     target_col: bpy.types.Collection,
@@ -128,14 +159,16 @@ def store_originals_in_vault(
 def restore_originals_from_vault(
     scene: bpy.types.Scene,
     vault_col: bpy.types.Collection | None,
+    target_col: bpy.types.Collection | None = None,
 ) -> list[bpy.types.Object]:
-    """Restore original objects back to the main scene collection and unmark them."""
+    """Restore original objects back to target_col (or main scene collection) and unmark them."""
     restored: list[bpy.types.Object] = []
     if vault_col is None:
         return restored
+    dest_col = target_col if target_col is not None else scene.collection
     for obj in list(vault_col.objects):
         unmark_protected(obj)
-        move_object_to_collection(obj, scene.collection)
+        move_object_to_collection(obj, dest_col)
         obj.hide_viewport = False
         try:
             obj.hide_set(False)

@@ -1667,6 +1667,16 @@ def mark_cutter_wireframes_dirty() -> None:
     _UNSEL_WIRE_REV += 1
 
 
+def _obj_ptr(obj: bpy.types.Object | None) -> int:
+    """Return a stable C-struct pointer key for a Blender Object (immune to RNA wrapper churn)."""
+    if obj is None:
+        return 0
+    try:
+        return int(obj.as_pointer())
+    except Exception:
+        return id(obj)
+
+
 def _draw_session_cutters_xray() -> None:
     """Draw dual-pass X-ray cutter wireframes in O(1) CPU + O(1) draw calls for 500 boxes."""
     if not _CUTTERS_COL_NAME:
@@ -1707,7 +1717,7 @@ def _draw_session_cutters_xray() -> None:
             continue
         if not bool(o.get("fdt_is_cutter", False)):
             continue
-        sel_ids.append(id(o))
+        sel_ids.append(_obj_ptr(o))
         if o.mode == "EDIT":
             edit_objs.append(o)
         else:
@@ -1721,7 +1731,7 @@ def _draw_session_cutters_xray() -> None:
         _UNSEL_WIRE_REV,
         _CUTTERS_COL_NAME,
         len(col.objects),
-        id(active_obj) if active_obj is not None else 0,
+        _obj_ptr(active_obj),
         tuple(sel_ids),
         frozenset(sel_zones),
         use_xray,
@@ -1738,7 +1748,7 @@ def _draw_session_cutters_xray() -> None:
         for obj in col.objects:
             if obj.type != "MESH" or obj.hide_get() or obj.hide_viewport:
                 continue
-            oid = id(obj)
+            oid = _obj_ptr(obj)
             if oid in sel_id_set or obj.mode == "EDIT":
                 continue
             _, local_pts = _get_cutter_local_edges(obj)
