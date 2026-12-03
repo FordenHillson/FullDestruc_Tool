@@ -294,7 +294,8 @@ def _make_broken_edge_slab_cutter(
         r_hi = _ridged_fbm_3d(pts, 26.0, 2, seed + 97)
 
         macro = macro_depth * (0.30 + 0.70 * (0.55 * fbm_l + 0.45 * v_hash_l))
-        rock = (v_hash_m - 0.5) * 0.024 + (v_edge_m - 0.32) * 0.030 + (r_hi - 0.45) * 0.013
+        r_amp = min(1.0, max(0.25, macro_depth / 0.085))
+        rock = r_amp * ((v_hash_m - 0.5) * 0.022 + (v_edge_m - 0.32) * 0.026 + (r_hi - 0.45) * 0.011)
         v_norm = uv_y / max(len_v * 0.5, 0.05)
         spall_fingers = _smoothstep(0.30, 0.85, fbm_l * 0.65 + (1.0 - v_edge_l) * 0.35)
         tilt = edge_flare * (0.45 + 0.55 * v_norm) * (0.40 + 0.90 * spall_fingers)
@@ -328,7 +329,8 @@ def _make_broken_corner_chunk_cutter(
         _, v_edge_m, v_hash_m = _voronoi_3d(pts, 14.0, seed + 41)
         r_hi = _ridged_fbm_3d(pts, 26.0, 2, seed + 83)
         macro = cut_depth * (0.55 + 0.55 * fbm_l)
-        rock = (v_hash_m - 0.5) * 0.024 + (v_edge_m - 0.30) * 0.030 + (r_hi - 0.45) * 0.014
+        r_amp = min(1.0, max(0.25, cut_depth / 0.10))
+        rock = r_amp * ((v_hash_m - 0.5) * 0.022 + (v_edge_m - 0.30) * 0.026 + (r_hi - 0.45) * 0.012)
         return -(macro - rock)
 
     return _build_heightfield_rock_cutter(corner_co, u, v, n_out, span_u, span_v, nu, nv, _h_fn, back_margin=0.18)
@@ -571,23 +573,23 @@ def _point_inside_region(bvh: BVHTree, pt: Vector, region: dict, margin: float =
 # ---------------------------------------------------------------------------
 
 def params_to_cfg(params: dict) -> dict:
-    """Map UI params (metres) to rock-cut cutter dimensions."""
+    """Map UI params (metres) directly to rock-cut cutter dimensions (no inflated multipliers)."""
     p = params
     edge_on = bool(p.get("enable_edge_chip", True))
     corner_on = bool(p.get("enable_corner_break", True))
     spall_on = bool(p.get("enable_spalling", True))
-    edge_depth = float(p.get("edge_depth", 0.032)) * 2.6
+    edge_depth = float(p.get("edge_depth", 0.032))
     dens = float(p.get("spall_density", 0.18))
     return {
-        "side_frac": min(1.0, float(p.get("edge_coverage", 0.45)) * 1.5) if edge_on else 0.0,
+        "side_frac": min(0.85, float(p.get("edge_coverage", 0.45))) if edge_on else 0.0,
         "edge_depth": edge_depth,
-        "edge_flare": edge_depth * 0.6 * (0.5 + float(p.get("edge_roughness", 0.55))),
+        "edge_flare": edge_depth * 0.55 * (0.45 + float(p.get("edge_roughness", 0.55))),
         "corner_prob": float(p.get("corner_chance", 0.6)) if corner_on else 0.0,
-        "corner_depth": float(p.get("corner_depth", 0.06)) * 2.8,
+        "corner_depth": float(p.get("corner_depth", 0.06)),
         "spall_on": spall_on,
-        "spall_reach": min(0.45, float(p.get("spall_radius", 0.085)) * 3.8),
-        "spall_depth": float(p.get("spall_depth", 0.013)) * 1.8,
-        "wall_spalls": 0 if (not spall_on or dens < 0.08) else (1 if dens < 0.3 else 2),
+        "spall_reach": min(0.38, float(p.get("spall_radius", 0.085)) * 2.4),
+        "spall_depth": float(p.get("spall_depth", 0.013)),
+        "wall_spalls": 0 if (not spall_on or dens < 0.08) else (1 if dens < 0.30 else 2),
     }
 
 
@@ -609,6 +611,7 @@ def generate_rockcut_islands(
     *,
     e_mask: list[bool] | None = None,
     f_mask: list[bool] | None = None,
+    allowed_mats: set[int] | None = None,
     stamps: list[dict] | None = None,
 ) -> list:
     """Build watertight cutter islands (local space) for the backup mesh."""
@@ -623,6 +626,7 @@ def generate_rockcut_islands(
     if not xs:
         return []
     min_z = min(zs)
+    mesh_center = Vector(((min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5, (min(zs) + max(zs)) * 0.5))
     dims = sorted((max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
     minor_span = max(dims[0], 0.06)
     major_span = max(dims[1], 0.30)
@@ -658,6 +662,19 @@ def generate_rockcut_islands(
 
     regions, edge_chains, corners = _analyze_concrete_mesh(bm_orig)
 
+    # When concrete & non-concrete share the same closed solid, restrict cutters to allowed_mats faces/edges
+    if allowed_mats is not None:
+        bm_orig.faces.ensure_lookup_table()
+        allowed_fids = {f.index for f in bm_orig.faces if f.material_index in allowed_mats}
+        bm_orig.verts.ensure_lookup_table()
+        allowed_vids = {
+            v.index for v in bm_orig.verts
+            if v.link_faces and all(f.index in allowed_fids for f in v.link_faces)
+        }
+        regions = [r for r in regions if r["face_indices"].issubset(allowed_fids)]
+        edge_chains = [ec for ec in edge_chains if ec["face_indices"].issubset(allowed_fids)]
+        corners = [c for c in corners if c[2] in allowed_vids]
+
     # Apply Selected Mask filtering when target_mode == TAGGED_ONLY
     edge_only_mask = False
     if target_mode == "TAGGED_ONLY" and (has_e_mask or has_f_mask):
@@ -690,11 +707,14 @@ def generate_rockcut_islands(
         return r["normal"].z < -0.82 and r["centroid"].z < min_z + 0.05
 
     if cfg["side_frac"] > 0.0 and has_thin_sides and not edge_only_mask:
-        thin_sides = [r for r in regions if abs(r["normal"].dot(major_n)) < 0.35 and r["area"] >= 0.05 and not _is_floor(r)]
+        thin_sides = [r for r in regions if abs(r["normal"].dot(major_n)) < 0.35 and r["area"] >= 0.04 and not _is_floor(r)]
+        # Prefer largest perimeter walls and cap count so irregular multi-facet debris isn't over-chewed
+        thin_sides.sort(key=lambda r: r["area"], reverse=True)
+        thin_sides = thin_sides[:6]
         rng.shuffle(thin_sides)
-        n_break = max(1, min(len(thin_sides), int(round(len(thin_sides) * cfg["side_frac"])))) if thin_sides else 0
+        n_break = max(1, min(4, len(thin_sides), int(round(len(thin_sides) * cfg["side_frac"])))) if thin_sides else 0
         max_area = regions_sorted[0]["area"] if regions_sorted else 0.0
-        spall_targets = [r for r in regions_sorted if r["area"] >= max_area * 0.70 and not _is_floor(r)] if cfg["spall_on"] else []
+        spall_targets = [r for r in regions_sorted if r["area"] >= max_area * 0.65 and not _is_floor(r)] if cfg["spall_on"] else []
 
         for si, sr in enumerate(thin_sides[:n_break]):
             sn = sr["normal"]
@@ -705,69 +725,88 @@ def generate_rockcut_islands(
             vs_p = [(p - sr["centroid"]).dot(v_ax) for p in pts]
             u_len = max(us_p) - min(us_p)
             v_len = max(vs_p) - min(vs_p)
+            if u_len < max(0.16, major_span * 0.16):
+                continue
 
             is_partial = si > 0 and rng.random() < 0.55
-            sub_len = u_len * rng.uniform(0.52, 0.80) if is_partial else u_len * 1.14
+            sub_len = u_len * rng.uniform(0.52, 0.80) if is_partial else u_len * 1.12
             c_pt = sr["centroid"] + u_ax * (rng.uniform(-0.18, 0.18) * u_len if is_partial else 0.0)
-            n_t = (sn + v_ax * rng.uniform(-0.22, 0.34)).normalized()
+            n_t = (sn + v_ax * rng.uniform(-0.20, 0.30)).normalized()
             v_t = (v_ax - sn * v_ax.dot(n_t)).normalized()
             u_t = n_t.cross(v_t).normalized()
-            cut_depth = min(cfg["edge_depth"] * rng.uniform(0.80, 1.25), major_span * 0.18)
+            cut_depth = min(cfg["edge_depth"] * rng.uniform(0.80, 1.20), major_span * 0.12)
 
             isl = _make_broken_edge_slab_cutter(
-                c_pt, u_t, v_t, n_t, len_u=sub_len, len_v=max(v_len * 1.45, minor_span * 1.50),
-                macro_depth=cut_depth, edge_flare=cfg["edge_flare"] * rng.uniform(0.75, 1.25),
+                c_pt, u_t, v_t, n_t, len_u=sub_len, len_v=max(v_len * 1.40, minor_span * 1.40),
+                macro_depth=cut_depth, edge_flare=min(cfg["edge_flare"] * rng.uniform(0.75, 1.20), cut_depth * 0.85),
                 seed=seed + si * 71, partial=is_partial, grid_step=grid,
             )
             if isl:
                 cutters.append(isl)
 
             for ti, top_reg in enumerate(spall_targets):
-                if rng.random() > 0.88:
+                if rng.random() > 0.85:
                     continue
                 t_n = top_reg["normal"]
                 inward = (-sn).normalized()
                 face_pt = c_pt + t_n * ((top_reg["centroid"] - c_pt).dot(t_n))
-                reach = min(cfg["spall_reach"] * rng.uniform(0.85, 1.25), major_span * 0.30)
+                reach = min(cfg["spall_reach"] * rng.uniform(0.85, 1.20), major_span * 0.24)
                 probe = face_pt + inward * (cut_depth * 0.85 + reach * 0.35)
                 loc_t = dc._measure_local_thickness(orig_bvh, probe, -t_n, max_probe=2.5)
                 if loc_t > 0.02:
                     sh = _make_edge_spall_shelf_cutter(
                         probe, t_n, u_t, inward,
-                        len_along=(sub_len * 0.88 if is_partial else u_len * 1.04),
+                        len_along=(sub_len * 0.88 if is_partial else u_len * 1.02),
                         reach_in=reach, max_depth=cfg["spall_depth"] * rng.uniform(0.85, 1.15),
                         seed=seed + 900 + si * 37 + ti * 131, local_thickness=loc_t, grid_step=grid,
                     )
                     if sh:
                         cutters.append(sh)
     elif cfg["side_frac"] > 0.0 and edge_chains:
-        rng.shuffle(edge_chains)
-        n_break = len(edge_chains) if edge_only_mask else max(2, int(round(len(edge_chains) * cfg["side_frac"])))
-        for ei, ec in enumerate(edge_chains[:n_break]):
+        edge_chains.sort(key=lambda ec: ec["length"], reverse=True)
+        cand_edges = edge_chains if edge_only_mask else edge_chains[:10]
+        rng.shuffle(cand_edges)
+        n_break = len(cand_edges) if edge_only_mask else max(2, min(6, int(round(len(cand_edges) * cfg["side_frac"]))))
+        for ei, ec in enumerate(cand_edges[:n_break]):
             seg_len = ec["length"]
-            if seg_len < 0.12:
+            if seg_len < 0.14:
                 continue
             is_partial = (not edge_only_mask) and rng.random() < 0.65
             sub_len = seg_len * rng.uniform(0.45, 0.78) if is_partial else seg_len * 0.90
             mid = (ec["p0"] + ec["p1"]) * 0.5 + ec["tangent"] * (rng.uniform(-0.12, 0.12) * seg_len if is_partial else 0.0)
             n_out = ec["out_b"]
+            cut_depth = min(cfg["edge_depth"] * rng.uniform(0.85, 1.20), major_span * 0.12, minor_span * 0.35)
             isl = _make_broken_edge_slab_cutter(
                 mid, ec["tangent"], n_out.cross(ec["tangent"]).normalized(), n_out,
-                len_u=sub_len, len_v=min(0.24, major_span * 0.28),
-                macro_depth=min(cfg["edge_depth"] * rng.uniform(0.85, 1.30), major_span * 0.18),
-                edge_flare=cfg["edge_flare"] * 0.65, seed=seed + ei * 67, partial=is_partial, grid_step=grid,
+                len_u=sub_len, len_v=min(0.22, major_span * 0.25),
+                macro_depth=cut_depth,
+                edge_flare=min(cfg["edge_flare"] * 0.65, cut_depth * 0.75),
+                seed=seed + ei * 67, partial=is_partial, grid_step=grid,
             )
             if isl:
                 cutters.append(isl)
 
     if cfg["corner_prob"] > 0.0 and corners:
-        rng.shuffle(corners)
-        for ci, (co, out_n, _vid) in enumerate(c for c in corners if not (c[0].z < min_z + 0.05 and c[1].z < -0.2)):
+        # Filter to true convex outward corners, spatially spaced & capped at <= 4
+        convex_corners = [
+            c for c in corners
+            if not (c[0].z < min_z + 0.05 and c[1].z < -0.2)
+            and (c[0] - mesh_center).dot(c[1]) > 0.02
+        ]
+        rng.shuffle(convex_corners)
+        placed_corners: list[Vector] = []
+        max_corners = 4
+        for ci, (co, out_n, _vid) in enumerate(convex_corners):
+            if len(placed_corners) >= max_corners:
+                break
             if rng.random() > cfg["corner_prob"]:
                 continue
+            c_depth = min(cfg["corner_depth"] * rng.uniform(0.80, 1.20), major_span * 0.18, max(0.04, minor_span * 0.65))
+            if any((co - pc).length < max(0.22, c_depth * 2.5) for pc in placed_corners):
+                continue
+            placed_corners.append(co)
             n_bias = (out_n - major_n * (out_n.dot(major_n) * 0.65)).normalized()
-            c_depth = min(cfg["corner_depth"] * rng.uniform(0.80, 1.25), major_span * 0.34)
-            span = max(c_depth * 2.5, minor_span * 1.45)
+            span = max(c_depth * 2.4, minor_span * 1.35)
             isl = _make_broken_corner_chunk_cutter(co, n_bias, span, span, c_depth, seed + 500 + ci * 43, grid_step=grid)
             if isl:
                 cutters.append(isl)
@@ -912,13 +951,15 @@ def apply_rockcut_damage(
     e_mask, f_mask = dc._read_mask_flags(orig_mesh)
     allowed_mats = dc._matching_material_indices(orig_mesh, target_mat)
 
-    # Split out non-matching material faces (e.g. metal doorframes) so they remain 100% untouched
+    # Split out non-matching material faces ONLY when the concrete subset is itself a closed watertight solid
+    # (e.g. concrete wall + separate metal frame). If mixed materials share the same solid shell (e.g. a slab
+    # with plaster on its underside), keep the whole solid watertight for rust_bridge and filter by allowed_mats.
     protected_mesh: bpy.types.Mesh | None = None
     work_orig_mesh: bpy.types.Mesh = orig_mesh
     owns_work_orig = False
+    filter_mats_in_gen: set[int] | None = None
     if allowed_mats is not None:
         if not allowed_mats:
-            # No concrete faces match target_mat -> preserve backup unchanged
             clean = orig_mesh.copy()
             old = target_obj.data
             target_obj.data = clean
@@ -937,33 +978,38 @@ def apply_rockcut_damage(
                 loose_c = [v for v in bm_c.verts if not v.link_faces]
                 if loose_c:
                     bmesh.ops.delete(bm_c, geom=loose_c, context="VERTS")
-            work_orig_mesh = bpy.data.meshes.new("__fdt_rc_concrete_only")
-            for m in orig_mesh.materials:
-                work_orig_mesh.materials.append(m)
-            bm_c.to_mesh(work_orig_mesh)
-            bm_c.free()
-            owns_work_orig = True
-            # Mask indices belong to orig_mesh; clear masks if split changed face indices
-            e_mask, f_mask = None, None
+            if _is_watertight(bm_c):
+                work_orig_mesh = bpy.data.meshes.new("__fdt_rc_concrete_only")
+                for m in orig_mesh.materials:
+                    work_orig_mesh.materials.append(m)
+                bm_c.to_mesh(work_orig_mesh)
+                bm_c.free()
+                owns_work_orig = True
+                e_mask, f_mask = None, None
 
-            bm_p = bmesh.new()
-            bm_p.from_mesh(orig_mesh)
-            drop_p = [f for f in bm_p.faces if f.material_index in allowed_mats]
-            if drop_p:
-                bmesh.ops.delete(bm_p, geom=drop_p, context="FACES")
-                loose_p = [v for v in bm_p.verts if not v.link_faces]
-                if loose_p:
-                    bmesh.ops.delete(bm_p, geom=loose_p, context="VERTS")
-            protected_mesh = bpy.data.meshes.new("__fdt_rc_protected")
-            for m in orig_mesh.materials:
-                protected_mesh.materials.append(m)
-            bm_p.to_mesh(protected_mesh)
-            bm_p.free()
+                bm_p = bmesh.new()
+                bm_p.from_mesh(orig_mesh)
+                drop_p = [f for f in bm_p.faces if f.material_index in allowed_mats]
+                if drop_p:
+                    bmesh.ops.delete(bm_p, geom=drop_p, context="FACES")
+                    loose_p = [v for v in bm_p.verts if not v.link_faces]
+                    if loose_p:
+                        bmesh.ops.delete(bm_p, geom=loose_p, context="VERTS")
+                protected_mesh = bpy.data.meshes.new("__fdt_rc_protected")
+                for m in orig_mesh.materials:
+                    protected_mesh.materials.append(m)
+                bm_p.to_mesh(protected_mesh)
+                bm_p.free()
+            else:
+                # Open shell if split -> keep whole watertight solid, filter cutters to allowed_mats
+                bm_c.free()
+                filter_mats_in_gen = allowed_mats
 
     bm_orig = bmesh.new()
     bm_orig.from_mesh(work_orig_mesh)
     islands = generate_rockcut_islands(
-        bm_orig, params, seed, grid, e_mask=e_mask, f_mask=f_mask, stamps=stamps
+        bm_orig, params, seed, grid,
+        e_mask=e_mask, f_mask=f_mask, allowed_mats=filter_mats_in_gen, stamps=stamps,
     )
     bm_orig.free()
     if not islands:
