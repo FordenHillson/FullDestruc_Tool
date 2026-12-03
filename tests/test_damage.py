@@ -395,6 +395,146 @@ def test_d09_damage_panel_draw_and_icon() -> None:
     panel_damage.draw_damage(_MockLayout(), bpy.context)
 
 
+def _count_connected_face_components(mesh: bpy.types.Mesh) -> int:
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.faces.ensure_lookup_table()
+        visited: set[int] = set()
+        comps = 0
+        for seed in bm.faces:
+            if seed.index in visited:
+                continue
+            comps += 1
+            stack = [seed]
+            visited.add(seed.index)
+            while stack:
+                f = stack.pop()
+                for v in f.verts:
+                    for nf in v.link_faces:
+                        if nf.index not in visited:
+                            visited.add(nf.index)
+                            stack.append(nf)
+        return comps
+    finally:
+        bm.free()
+
+
+def test_d10_thin_wall_thickness_clamp_and_no_floating_shards() -> None:
+    _reset_scene()
+    wall = _make_concrete_block("ThinWall_D10", size=(2.0, 0.14, 1.8))
+    _select_only([wall])
+
+    assert bpy.ops.fdt.damage_apply_preset(preset="HEAVY") == {"FINISHED"}
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+
+    comps = _count_connected_face_components(wall.data)
+    assert comps == 1, f"Expected single solid concrete mesh without floating shards, got {comps} components"
+    tris = ds.count_mesh_tris(wall.data)
+    assert 50 < tris <= 2800, f"Expected game-ready tri count <= 2800 on thin wall, got {tris}"
+
+    # Verify wall wasn't punched completely through (front and back faces still cover opposite Y sides)
+    ys = [v.co.y for v in wall.data.vertices]
+    assert min(ys) < -0.065 and max(ys) > 0.065, f"Thin wall punched through: y=[{min(ys):.4f}, {max(ys):.4f}]"
+
+
+def test_d11_damaged_zone_decimate_respects_tri_budget_and_outer_uvs() -> None:
+    _reset_scene()
+    mat_outer = bpy.data.materials.new("WallOuter_D11")
+    mat_inner = bpy.data.materials.new("WallInner_D11")
+    wall = _make_concrete_block("BudgetWall_D11", size=(2.2, 0.25, 1.8), outer_mat=mat_outer)
+    _select_only([wall])
+
+    dmg = bpy.context.scene.fdt_damage
+    dmg.inner_material = mat_inner
+    bpy.ops.fdt.damage_apply_preset(preset="HEAVY")
+    dmg.target_added_tris = 650
+    dmg.simplify_strength = 0.60
+
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    live_tris = ds.count_mesh_tris(wall.data)
+
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+    baked_tris = ds.count_mesh_tris(wall.data)
+
+    assert baked_tris < live_tris * 0.78, f"Expected Decimate to reduce tris: live={live_tris} -> baked={baked_tris}"
+    assert all(len(p.vertices) <= 4 for p in wall.data.polygons), "Baked mesh must have zero n-gons"
+
+    mats = [m for m in wall.data.materials if m is not None]
+    outer_idx = mats.index(mat_outer)
+    uv = wall.data.uv_layers.get("UVMap0")
+    assert uv is not None
+    outer_uvs = [
+        tuple(round(x, 4) for x in uv.data[li].uv)
+        for p in wall.data.polygons
+        if p.material_index == outer_idx
+        for li in p.loop_indices
+    ]
+    assert len(outer_uvs) > 0 and any(0.1 < u < 0.9 and 0.1 < v < 0.9 for u, v in outer_uvs)
+
+
+def test_d12_preset_preserved_on_seed_and_baked_ui_state() -> None:
+    _reset_scene()
+    block = _make_concrete_block("PresetLock_D12", size=(1.0, 0.3, 1.5))
+    _select_only([block])
+
+    dmg = bpy.context.scene.fdt_damage
+    bpy.ops.fdt.damage_apply_preset(preset="HEAVY")
+    assert dmg.preset == "HEAVY"
+
+    # Changing meta parameters keeps preset highlight intact
+    dmg.seed = 9
+    dmg.sharp_angle_deg = 30.0
+    dmg.detail_level = "HIGH"
+    assert dmg.preset == "HEAVY", f"Expected preset to remain HEAVY, got {dmg.preset}"
+
+    # Changing shape parameter switches preset to CUSTOM
+    dmg.edge_depth_mm = 42.0
+    assert dmg.preset == "CUSTOM", f"Expected preset CUSTOM on shape tweak, got {dmg.preset}"
+
+    # Verify panel locks tuning columns when viewing a baked object with backup
+    bpy.ops.fdt.damage_apply_preset(preset="MEDIUM")
+    dmg.keep_original_backup = True
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+
+    class _TrackingLayout:
+        def __init__(self):
+            self.children = []
+            self.enabled = True
+            self.alert = False
+            self.scale_y = 1.0
+
+        def row(self, align=False):
+            c = _TrackingLayout()
+            self.children.append(c)
+            return c
+
+        def column(self, align=False):
+            c = _TrackingLayout()
+            self.children.append(c)
+            return c
+
+        def box(self):
+            c = _TrackingLayout()
+            self.children.append(c)
+            return c
+
+        def label(self, text="", **kwargs):
+            return None
+
+        def prop(self, data, prop_name, **kwargs):
+            assert hasattr(data, prop_name), prop_name
+
+        def operator(self, op_id, text="", **kwargs):
+            return type("_Op", (), {})()
+
+    root = _TrackingLayout()
+    panel_damage.draw_damage(root, bpy.context)
+    assert any(not c.enabled for c in root.children), "Expected tuning column disabled when viewing baked object!"
+
+
 ALL_TESTS = [
     test_d01_edge_and_corner_cutters_manifold_and_deterministic,
     test_d02_spall_and_crack_cutters_polycount_bounded,
@@ -405,4 +545,7 @@ ALL_TESTS = [
     test_d07_keep_backup_and_reedit_roundtrip,
     test_d08_vault_protected_objects_skipped,
     test_d09_damage_panel_draw_and_icon,
+    test_d10_thin_wall_thickness_clamp_and_no_floating_shards,
+    test_d11_damaged_zone_decimate_respects_tri_budget_and_outer_uvs,
+    test_d12_preset_preserved_on_seed_and_baked_ui_state,
 ]

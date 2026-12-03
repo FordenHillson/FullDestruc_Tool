@@ -24,8 +24,8 @@ def _m_to_mm(m: float) -> float:
     return float(m) * 1000.0
 
 
-def _on_damage_param_changed(self, context) -> None:
-    """Mark preset CUSTOM on manual tweaks and schedule debounced live rebuild."""
+def _on_damage_shape_changed(self, context) -> None:
+    """Mark preset CUSTOM on manual shape tweaks and schedule debounced live rebuild."""
     global _LOADING_PRESET
     if _LOADING_PRESET:
         return
@@ -35,6 +35,15 @@ def _on_damage_param_changed(self, context) -> None:
             self.preset = "CUSTOM"
         finally:
             _LOADING_PRESET = False
+    from .ops import damage_ops
+
+    damage_ops.request_rebuild()
+
+
+def _on_damage_meta_changed(self, context) -> None:
+    """Schedule live rebuild without clearing active Light/Medium/Heavy preset highlight."""
+    if _LOADING_PRESET:
+        return
     from .ops import damage_ops
 
     damage_ops.request_rebuild()
@@ -78,6 +87,8 @@ def apply_preset_to_settings(settings, preset_key: str) -> bool:
         settings.crack_length_mm = _m_to_mm(preset["crack_length"])
         settings.crack_width_mm = _m_to_mm(preset["crack_width"])
         settings.crack_depth_mm = _m_to_mm(preset["crack_depth"])
+        settings.simplify_strength = float(preset["simplify_strength"])
+        settings.target_added_tris = int(preset["target_added_tris"])
     finally:
         _LOADING_PRESET = False
     return True
@@ -95,22 +106,24 @@ def settings_to_params(settings) -> dict:
         "sharp_angle_deg": float(getattr(settings, "sharp_angle_deg", 45.0)),
         "seed": int(getattr(settings, "seed", 0)),
         "enable_edge_chip": bool(getattr(settings, "enable_edge_chip", True)),
-        "edge_depth": _mm_to_m(getattr(settings, "edge_depth_mm", 35.0)),
-        "edge_length": _mm_to_m(getattr(settings, "edge_length_mm", 140.0)),
-        "edge_coverage": float(getattr(settings, "edge_coverage", 0.50)),
+        "edge_depth": _mm_to_m(getattr(settings, "edge_depth_mm", 32.0)),
+        "edge_length": _mm_to_m(getattr(settings, "edge_length_mm", 180.0)),
+        "edge_coverage": float(getattr(settings, "edge_coverage", 0.45)),
         "edge_roughness": float(getattr(settings, "edge_roughness", 0.55)),
         "enable_corner_break": bool(getattr(settings, "enable_corner_break", True)),
-        "corner_depth": _mm_to_m(getattr(settings, "corner_depth_mm", 65.0)),
-        "corner_chance": float(getattr(settings, "corner_chance", 0.70)),
+        "corner_depth": _mm_to_m(getattr(settings, "corner_depth_mm", 60.0)),
+        "corner_chance": float(getattr(settings, "corner_chance", 0.60)),
         "enable_spalling": bool(getattr(settings, "enable_spalling", True)),
-        "spall_density": float(getattr(settings, "spall_density", 0.20)),
+        "spall_density": float(getattr(settings, "spall_density", 0.18)),
         "spall_radius": _mm_to_m(getattr(settings, "spall_radius_mm", 85.0)),
-        "spall_depth": _mm_to_m(getattr(settings, "spall_depth_mm", 22.0)),
+        "spall_depth": _mm_to_m(getattr(settings, "spall_depth_mm", 13.0)),
         "enable_cracks": bool(getattr(settings, "enable_cracks", False)),
-        "crack_count": int(getattr(settings, "crack_count", 4)),
-        "crack_length": _mm_to_m(getattr(settings, "crack_length_mm", 320.0)),
-        "crack_width": _mm_to_m(getattr(settings, "crack_width_mm", 10.0)),
-        "crack_depth": _mm_to_m(getattr(settings, "crack_depth_mm", 12.0)),
+        "crack_count": int(getattr(settings, "crack_count", 3)),
+        "crack_length": _mm_to_m(getattr(settings, "crack_length_mm", 300.0)),
+        "crack_width": _mm_to_m(getattr(settings, "crack_width_mm", 9.0)),
+        "crack_depth": _mm_to_m(getattr(settings, "crack_depth_mm", 10.0)),
+        "simplify_strength": float(getattr(settings, "simplify_strength", 0.45)),
+        "target_added_tris": int(getattr(settings, "target_added_tris", 1500)),
         "texel_per_meter": float(getattr(settings, "texel_per_meter", 512.0)),
         "texture_size": float(getattr(settings, "texture_size", 1024.0)),
         "apply_weighted_normal": bool(getattr(settings, "apply_weighted_normal", True)),
@@ -143,7 +156,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
             ("HIGH", "High", "Hero prop concrete detail — finer facets & tighter weld"),
         ],
         default="MEDIUM",
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
     target_mode: EnumProperty(
         name="Target",
@@ -154,7 +167,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
             ("STAMPS_ONLY", "Stamps Only", "Apply damage only from manual Click-to-Stamp volumes"),
         ],
         default="AUTO_SHARP",
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
     sharp_angle_deg: FloatProperty(
         name="Sharp Angle",
@@ -162,13 +175,13 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         default=45.0,
         min=15.0,
         max=120.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
     seed: IntProperty(
         name="Seed",
         description="Deterministic random seed for fracture shapes (multi-object selections auto-offset)",
         default=0,
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
 
     # --- Edge Chipping ---
@@ -176,32 +189,32 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         name="Edge Chipping",
         description="Carve angular stepped chips along sharp concrete edges",
         default=True,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     edge_depth_mm: FloatProperty(
         name="Depth (mm)",
         description="Maximum inward penetration of edge chips in millimetres",
-        default=35.0,
+        default=32.0,
         min=2.0,
         max=300.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     edge_length_mm: FloatProperty(
         name="Chunk Len (mm)",
         description="Average length of each concrete chip along an edge in millimetres",
-        default=140.0,
+        default=180.0,
         min=15.0,
         max=1000.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     edge_coverage: FloatProperty(
         name="Coverage",
         description="Fraction of eligible sharp edges receiving concrete chips",
         subtype="FACTOR",
-        default=0.50,
+        default=0.45,
         min=0.0,
         max=1.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     edge_roughness: FloatProperty(
         name="Roughness",
@@ -210,7 +223,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         default=0.55,
         min=0.0,
         max=1.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
 
     # --- Corner Breaks ---
@@ -218,97 +231,97 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         name="Corner Breaks",
         description="Knock out heavier angular concrete chunks at convex corners",
         default=True,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     corner_depth_mm: FloatProperty(
         name="Corner Depth (mm)",
         description="Penetration depth of corner breaks in millimetres",
-        default=65.0,
+        default=60.0,
         min=5.0,
         max=500.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     corner_chance: FloatProperty(
         name="Corner Chance",
         description="Probability that each sharp convex corner breaks",
         subtype="FACTOR",
-        default=0.70,
+        default=0.60,
         min=0.0,
         max=1.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
 
     # --- Surface Spalling ---
     enable_spalling: BoolProperty(
         name="Surface Spalling",
-        description="Scatter shallow ragged concrete impact craters on faces",
+        description="Place shallow stepped concrete peel patches near edges and face clusters",
         default=True,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     spall_density: FloatProperty(
         name="Density",
-        description="Amount of spalling craters scattered across eligible concrete faces",
+        description="Amount of spalling patches on eligible concrete faces",
         subtype="FACTOR",
-        default=0.20,
+        default=0.18,
         min=0.0,
         max=1.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     spall_radius_mm: FloatProperty(
         name="Radius (mm)",
-        description="Average spalling crater radius in millimetres",
+        description="Average spalling patch radius in millimetres",
         default=85.0,
         min=10.0,
         max=500.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     spall_depth_mm: FloatProperty(
         name="Depth (mm)",
-        description="Spalling crater depth in millimetres",
-        default=22.0,
+        description="Shallow concrete spalling peel depth in millimetres",
+        default=13.0,
         min=2.0,
-        max=150.0,
-        update=_on_damage_param_changed,
+        max=60.0,
+        update=_on_damage_shape_changed,
     )
 
     # --- Surface Crack Grooves ---
     enable_cracks: BoolProperty(
         name="Crack Grooves",
-        description="Carve bounded V-profile concrete surface cracks (higher polycount)",
+        description="Carve edge-rooted V-profile concrete cracks (higher polycount)",
         default=False,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     crack_count: IntProperty(
         name="Cracks",
         description="Maximum number of surface crack grooves per object",
-        default=4,
+        default=3,
         min=1,
         max=20,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     crack_length_mm: FloatProperty(
         name="Length (mm)",
         description="Target crack groove length in millimetres",
-        default=320.0,
+        default=300.0,
         min=40.0,
         max=2000.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     crack_width_mm: FloatProperty(
         name="Width (mm)",
         description="Crack groove opening width in millimetres",
-        default=10.0,
+        default=9.0,
         min=2.0,
         max=60.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
     crack_depth_mm: FloatProperty(
         name="Depth (mm)",
         description="Crack groove depth in millimetres",
-        default=12.0,
+        default=10.0,
         min=2.0,
         max=80.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_shape_changed,
     )
 
     # --- Stamp Defaults ---
@@ -342,7 +355,22 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         name="Inner Concrete",
         description="Material assigned to damaged inner concrete faces (falls back to Apple Bite Cut Material if unset)",
         type=bpy.types.Material,
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
+    )
+    simplify_strength: FloatProperty(
+        name="Simplify",
+        description="Damaged-zone collapse simplify strength on Bake (0% = keep raw boolean tris, 90% = aggressive game-ready)",
+        subtype="FACTOR",
+        default=0.45,
+        min=0.0,
+        max=0.90,
+    )
+    target_added_tris: IntProperty(
+        name="Max +Tris",
+        description="Target maximum added triangles in the damaged zone on Bake (0 = unlimited)",
+        default=1500,
+        min=0,
+        max=20000,
     )
     texel_per_meter: FloatProperty(
         name="Texel (px/m)",
@@ -350,7 +378,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         default=512.0,
         min=32.0,
         max=4096.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
     texture_size: FloatProperty(
         name="Tex Size",
@@ -358,7 +386,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         default=1024.0,
         min=64.0,
         max=8192.0,
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
     apply_weighted_normal: BoolProperty(
         name="Weighted Normals",
@@ -380,7 +408,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
             ("FLOAT", "Blender Float", "Blender Float (Fast) Boolean solver"),
         ],
         default="RUST",
-        update=_on_damage_param_changed,
+        update=_on_damage_meta_changed,
     )
 
     # --- UI Collapsible Sections ---

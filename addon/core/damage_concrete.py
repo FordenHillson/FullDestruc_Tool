@@ -21,30 +21,31 @@ from dataclasses import dataclass
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 from . import damage_state as ds
 
-# Detail-level polygon budgets & segment controls
+# Detail-level polygon budgets & segment controls (tuned for Game-Ready concrete)
 DETAIL_CONFIG: dict[str, dict[str, float | int]] = {
     "LOW": {
         "chip_segs": 2,
         "chip_ring": 5,
         "corner_subdiv": 1,
-        "spall_ring": 6,
+        "spall_ring": 7,
         "crack_min_seg": 0.12,
-        "max_cracks": 6,
-        "max_chips": 75,
-        "max_spalls": 30,
+        "max_cracks": 4,
+        "max_chips": 40,
+        "max_spalls": 12,
     },
     "MEDIUM": {
         "chip_segs": 3,
         "chip_ring": 6,
         "corner_subdiv": 1,
-        "spall_ring": 8,
+        "spall_ring": 9,
         "crack_min_seg": 0.08,
-        "max_cracks": 12,
-        "max_chips": 120,
-        "max_spalls": 55,
+        "max_cracks": 8,
+        "max_chips": 65,
+        "max_spalls": 22,
     },
     "HIGH": {
         "chip_segs": 5,
@@ -52,9 +53,9 @@ DETAIL_CONFIG: dict[str, dict[str, float | int]] = {
         "corner_subdiv": 2,
         "spall_ring": 11,
         "crack_min_seg": 0.045,
-        "max_cracks": 20,
-        "max_chips": 200,
-        "max_spalls": 90,
+        "max_cracks": 14,
+        "max_chips": 100,
+        "max_spalls": 38,
     },
 }
 
@@ -245,6 +246,167 @@ def _collect_eligible_geometry(
 
 
 # ---------------------------------------------------------------------------
+# Local Wall Thickness (BVH Raycast) & Collinear Edge-Chain Merging
+# ---------------------------------------------------------------------------
+
+
+def _build_bvh(bm: bmesh.BMesh) -> BVHTree:
+    return BVHTree.FromBMesh(bm)
+
+
+def _measure_local_thickness(
+    bvh: BVHTree,
+    origin: Vector,
+    inward_dir: Vector,
+    max_probe: float = 2.0,
+) -> float:
+    """Measure solid thickness along `inward_dir` so thin walls never punch through."""
+    if inward_dir.length_squared < 1e-10:
+        return max_probe
+    d = inward_dir.normalized()
+    offset = 0.004
+    for _ in range(3):
+        hit_loc, _hit_n, _face_idx, hit_dist = bvh.ray_cast(origin + d * offset, d, max_probe)
+        if hit_loc is None:
+            return max_probe
+        total = offset + float(hit_dist)
+        if total >= 0.012:
+            return total
+        offset = total + 0.004
+    return max_probe
+
+
+@dataclass
+class _EdgeChain:
+    pts: list[Vector]
+    cum_lens: list[float]
+    total_len: float
+    out_b: Vector
+    start_vidx: int
+    end_vidx: int
+    seed_key: int
+
+
+def _merge_collinear_edge_chains(eligible_edges: list[bmesh.types.BMEdge]) -> list[_EdgeChain]:
+    """Merge contiguous collinear sharp edges into chains so pre-cut meshes don't sawtooth."""
+    if not eligible_edges:
+        return []
+    edge_map = {e.index: e for e in eligible_edges}
+    vert_to_edges: dict[int, list[bmesh.types.BMEdge]] = {}
+    bisectors: dict[int, Vector] = {}
+    for e in eligible_edges:
+        b = e.link_faces[0].normal + e.link_faces[1].normal
+        if b.length_squared < 1e-8:
+            continue
+        bisectors[e.index] = b.normalized()
+        vert_to_edges.setdefault(e.verts[0].index, []).append(e)
+        vert_to_edges.setdefault(e.verts[1].index, []).append(e)
+
+    dir_cos_limit = math.cos(math.radians(15.0))
+    bis_cos_limit = math.cos(math.radians(22.0))
+    visited: set[int] = set()
+    chains: list[_EdgeChain] = []
+
+    def _can_continue(cur_e: bmesh.types.BMEdge, cur_dir: Vector, cur_bis: Vector, v_idx: int) -> bmesh.types.BMEdge | None:
+        links = [e for e in vert_to_edges.get(v_idx, ()) if e.index not in visited and e.index in bisectors]
+        if len(links) != 1:
+            return None
+        # Only merge cleanly through vertices with exactly 2 eligible edges total
+        if len(vert_to_edges.get(v_idx, ())) != 2:
+            return None
+        cand = links[0]
+        other_v = cand.other_vert(next(v for v in cand.verts if v.index == v_idx))
+        v_cur = next(v for v in cand.verts if v.index == v_idx)
+        cand_dir = other_v.co - v_cur.co
+        if cand_dir.length_squared < 1e-10:
+            return None
+        cand_dir.normalize()
+        if cur_dir.dot(cand_dir) < dir_cos_limit:
+            return None
+        if cur_bis.dot(bisectors[cand.index]) < bis_cos_limit:
+            return None
+        return cand
+
+    for seed_e in sorted(eligible_edges, key=lambda e: e.index):
+        if seed_e.index in visited or seed_e.index not in bisectors:
+            continue
+        visited.add(seed_e.index)
+        v0, v1 = seed_e.verts[0], seed_e.verts[1]
+        base_dir = v1.co - v0.co
+        if base_dir.length_squared < 1e-10:
+            continue
+        base_dir.normalize()
+        base_bis = bisectors[seed_e.index]
+
+        # Walk forward from v1
+        fwd_pts = [v1.co.copy()]
+        fwd_end = v1.index
+        cur_e = seed_e
+        cur_dir = base_dir
+        while True:
+            nxt = _can_continue(cur_e, cur_dir, base_bis, fwd_end)
+            if nxt is None:
+                break
+            visited.add(nxt.index)
+            v_cur = next(v for v in nxt.verts if v.index == fwd_end)
+            v_other = nxt.other_vert(v_cur)
+            cur_dir = (v_other.co - v_cur.co).normalized()
+            fwd_pts.append(v_other.co.copy())
+            fwd_end = v_other.index
+
+        # Walk backward from v0
+        bwd_pts = [v0.co.copy()]
+        bwd_start = v0.index
+        cur_e = seed_e
+        cur_dir = -base_dir
+        while True:
+            nxt = _can_continue(cur_e, cur_dir, base_bis, bwd_start)
+            if nxt is None:
+                break
+            visited.add(nxt.index)
+            v_cur = next(v for v in nxt.verts if v.index == bwd_start)
+            v_other = nxt.other_vert(v_cur)
+            cur_dir = (v_other.co - v_cur.co).normalized()
+            bwd_pts.append(v_other.co.copy())
+            bwd_start = v_other.index
+
+        pts = list(reversed(bwd_pts)) + fwd_pts
+        cum = [0.0]
+        for i in range(len(pts) - 1):
+            cum.append(cum[-1] + (pts[i + 1] - pts[i]).length)
+        if cum[-1] < 1e-4:
+            continue
+        chains.append(
+            _EdgeChain(
+                pts=pts,
+                cum_lens=cum,
+                total_len=cum[-1],
+                out_b=base_bis,
+                start_vidx=bwd_start,
+                end_vidx=fwd_end,
+                seed_key=seed_e.index,
+            )
+        )
+
+    return chains
+
+
+def _sample_chain(chain: _EdgeChain, dist: float) -> tuple[Vector, Vector]:
+    """Return `(point, unit_tangent)` at arc-length `dist` along `_EdgeChain`."""
+    d = max(0.0, min(chain.total_len, dist))
+    cum = chain.cum_lens
+    for i in range(len(cum) - 1):
+        if cum[i + 1] >= d or i == len(cum) - 2:
+            seg_len = max(cum[i + 1] - cum[i], 1e-9)
+            t = (d - cum[i]) / seg_len
+            pt = chain.pts[i].lerp(chain.pts[i + 1], t)
+            tan = (chain.pts[i + 1] - chain.pts[i]).normalized()
+            return pt, tan
+    tan = (chain.pts[-1] - chain.pts[0]).normalized()
+    return chain.pts[-1].copy(), tan
+
+
+# ---------------------------------------------------------------------------
 # 1. Corner Breaks
 # ---------------------------------------------------------------------------
 
@@ -315,6 +477,7 @@ def generate_corner_cutters(
 
     bm, eligible_edges, _eligible_faces = _collect_eligible_geometry(src_mesh, params)
     try:
+        bvh = _build_bvh(bm)
         edge_set = {e.index for e in eligible_edges}
         islands: list[CutterIsland] = []
         exclusions: dict[int, float] = {}
@@ -335,9 +498,10 @@ def generate_corner_cutters(
                 continue
             out_n = n_sum.normalized()
 
-            # Clamp depth against shortest connected edge so small blocks aren't obliterated
+            # Clamp depth against shortest connected edge AND local BVH wall thickness
             min_edge = min(e.calc_length() for e in sharp_links)
-            eff_depth = min(depth, min_edge * 0.42)
+            thickness = _measure_local_thickness(bvh, vert.co, -out_n)
+            eff_depth = min(depth, min_edge * 0.42, thickness * 0.34)
             if eff_depth < 0.003:
                 continue
 
@@ -462,51 +626,70 @@ def generate_edge_chip_cutters(
 
     bm, eligible_edges, _ = _collect_eligible_geometry(src_mesh, params)
     try:
+        bvh = _build_bvh(bm)
+        chains = _merge_collinear_edge_chains(eligible_edges)
         islands: list[CutterIsland] = []
-        # Deterministic ordering by edge index
-        for edge in eligible_edges:
+
+        for chain in chains:
             if len(islands) >= max_chips:
                 break
-            e_len = edge.calc_length()
-            v0, v1 = edge.verts[0], edge.verts[1]
-            t_start = min(exclusions.get(v0.index, 0.0), e_len * 0.35)
-            t_end = max(t_start, e_len - min(exclusions.get(v1.index, 0.0), e_len * 0.35))
+            e_len = chain.total_len
+            t_start = min(exclusions.get(chain.start_vidx, 0.0), e_len * 0.35)
+            t_end = max(t_start, e_len - min(exclusions.get(chain.end_vidx, 0.0), e_len * 0.35))
             usable = t_end - t_start
-            min_len = max(0.015, min(chip_len * 0.35, usable * 0.5))
+            min_len = max(0.018, min(chip_len * 0.40, usable * 0.5))
             if usable < min_len:
                 continue
 
-            f0, f1 = edge.link_faces[0], edge.link_faces[1]
-            out_b = f0.normal + f1.normal
-            if out_b.length_squared < 1e-8:
-                continue
-            out_b.normalize()
-            tangent = (v1.co - v0.co).normalized()
+            out_b = chain.out_b
+            erng = random.Random(f"edge:{seed}:{chain.seed_key}")
+            gap_min = max(0.012, depth * 0.40)
+            cursor = t_start + erng.uniform(0.0, min(usable * 0.22, chip_len * 0.6))
 
-            erng = random.Random(f"edge:{seed}:{edge.index}")
-            gap_min = max(0.008, depth * 0.35)
-            cursor = t_start + erng.uniform(0.0, min(usable * 0.2, chip_len * 0.5))
-
+            # Clustered multi-scale concrete breaks: alternate active damage bursts with crisp intact stretches
+            burst_left = 0
             while cursor < t_end - min_len and len(islands) < max_chips:
-                seg_len = min(t_end - cursor, chip_len * erng.uniform(0.55, 1.45))
+                if burst_left <= 0:
+                    if erng.random() <= coverage:
+                        burst_left = 1 if erng.random() < 0.65 else 2
+                    else:
+                        # Leave intact original edge contrast between bursts
+                        cursor += chip_len * erng.uniform(0.65, 1.55) * (1.15 - 0.55 * coverage)
+                        continue
+
+                scale_mult = erng.uniform(0.85, 1.55) if burst_left == 2 else erng.uniform(0.55, 1.15)
+                seg_len = min(t_end - cursor, chip_len * scale_mult)
                 if seg_len < min_len:
                     break
-                if erng.random() <= coverage:
-                    p0 = v0.co + tangent * cursor
-                    p1 = v0.co + tangent * (cursor + seg_len)
-                    eff_depth = min(depth * erng.uniform(0.65, 1.35), usable * 0.35)
+
+                p0, t0_vec = _sample_chain(chain, cursor)
+                p1, t1_vec = _sample_chain(chain, cursor + seg_len)
+                mid = (p0 + p1) * 0.5
+                tangent = p1 - p0
+                if tangent.length_squared < 1e-8:
+                    tangent = (t0_vec + t1_vec).normalized()
+                else:
+                    tangent.normalize()
+
+                thickness = _measure_local_thickness(bvh, mid, -out_b)
+                eff_depth = min(depth * erng.uniform(0.70, 1.35), usable * 0.32, thickness * 0.34)
+                if eff_depth >= 0.0025:
                     overhang = max(0.003, eff_depth * 0.32)
                     width_lat = eff_depth * erng.uniform(1.0, 1.45)
                     isl = _build_edge_chip_island(
                         p0, p1, out_b, tangent,
                         eff_depth, overhang, width_lat, roughness,
-                        segs, ring_n, erng, seed + edge.index * 53 + len(islands),
+                        segs, ring_n, erng, seed + chain.seed_key * 53 + len(islands),
                     )
                     if isl is not None:
                         islands.append(isl)
-                # Advance past chip + guaranteed gap so chips along an edge never overlap
-                skip = gap_min + chip_len * (1.0 - coverage) * erng.uniform(0.2, 1.1)
-                cursor += seg_len + skip
+
+                burst_left -= 1
+                if burst_left > 0:
+                    cursor += seg_len + gap_min * erng.uniform(1.0, 1.8)
+                else:
+                    # Larger intact concrete span after a burst
+                    cursor += seg_len + gap_min + chip_len * (1.25 - 0.75 * coverage) * erng.uniform(0.5, 1.4)
 
         return islands
     finally:
@@ -527,22 +710,27 @@ def _build_spall_island(
     roughness: float,
     rng: random.Random,
     seed: int,
+    *,
+    clamp_shallow: bool = True,
 ) -> CutterIsland | None:
-    """Build a closed shallow ragged concrete spalling crater cutter."""
-    if radius < 0.005 or depth < 0.0015:
+    """Build a shallow stepped flat-bottom concrete spalling patch (avoids golf-ball cones)."""
+    eff_depth = min(depth, radius * 0.22) if clamp_shallow else depth
+    if radius < 0.005 or eff_depth < 0.0015:
         return None
     u, v = _ortho_basis(normal)
     bm = bmesh.new()
     try:
-        overhang = max(0.003, depth * 0.35)
-        freq = 3.2 / max(radius, 0.02)
+        overhang = max(0.0025, eff_depth * 0.30)
+        freq = 3.4 / max(radius, 0.02)
 
         outer_ring: list[bmesh.types.BMVert] = []
         inner_ring: list[bmesh.types.BMVert] = []
-        # Asymmetric rotation & stretch
+        # Asymmetric irregular concrete peel silhouette (multi-lobe elongation)
         ang_off = rng.uniform(0.0, math.tau)
-        ax = rng.uniform(0.75, 1.30)
-        ay = rng.uniform(0.75, 1.30)
+        ax = rng.uniform(0.60, 1.45)
+        ay = rng.uniform(0.55, 1.35)
+        lobe_freq = rng.choice((2, 3))
+        lobe_phase = rng.uniform(0.0, math.tau)
 
         for ri in range(ring_n):
             a = ang_off + (math.tau * ri) / float(ring_n)
@@ -551,15 +739,19 @@ def _build_spall_island(
 
             p_out = center + radial_dir * radius + normal * overhang
             n_out = concrete_cleavage_noise(p_out, freq, seed)
-            r_mod = 0.72 + 0.55 * n_out * (0.4 + 0.6 * roughness)
+            lobe = 0.85 + 0.22 * math.sin(a * lobe_freq + lobe_phase)
+            r_mod = lobe * (0.65 + 0.60 * n_out * (0.4 + 0.6 * roughness))
             outer_pt = center + radial_dir * (radius * r_mod) + normal * overhang
             outer_ring.append(bm.verts.new(outer_pt))
 
-            inner_pt = center + radial_dir * (radius * r_mod * 0.52) - normal * (depth * (0.65 + 0.35 * n_out))
+            # Stepped inner ledge leading to a broad, shallow flat-stepped floor
+            floor_depth = eff_depth * (0.72 + 0.28 * n_out)
+            inner_pt = center + radial_dir * (radius * r_mod * 0.62) - normal * floor_depth
             inner_ring.append(bm.verts.new(inner_pt))
 
-        v_top = bm.verts.new(center + normal * (overhang * 1.25))
-        v_bot = bm.verts.new(center - normal * (depth * rng.uniform(0.95, 1.20)))
+        v_top = bm.verts.new(center + normal * (overhang * 1.15))
+        # Flat-ish multi-facet floor center rather than a deep conical spike
+        v_bot = bm.verts.new(center - normal * (eff_depth * rng.uniform(0.84, 0.96)))
 
         for ri in range(ring_n):
             rn = (ri + 1) % ring_n
@@ -577,12 +769,12 @@ def generate_spall_cutters(
     params: dict,
     seed: int,
 ) -> list[CutterIsland]:
-    """Scatter shallow concrete spalling craters on eligible faces."""
+    """Place shallow edge-biased concrete spalling patches on eligible faces."""
     if not params.get("enable_spalling", False):
         return []
     density = float(params.get("spall_density", 0.25))
     radius = float(params.get("spall_radius", 0.085))
-    depth = float(params.get("spall_depth", 0.022))
+    depth = float(params.get("spall_depth", 0.013))
     roughness = float(params.get("edge_roughness", 0.55))
     if density <= 0.0 or radius <= 0.0 or depth <= 0.0:
         return []
@@ -591,10 +783,12 @@ def generate_spall_cutters(
     ring_n = int(detail["spall_ring"])
     max_spalls = int(detail["max_spalls"])
 
-    bm, _edges, eligible_faces = _collect_eligible_geometry(src_mesh, params)
+    bm, eligible_edges, eligible_faces = _collect_eligible_geometry(src_mesh, params)
     try:
+        bvh = _build_bvh(bm)
+        sharp_edge_ids = {e.index for e in eligible_edges}
         islands: list[CutterIsland] = []
-        min_area = (radius * 1.1) ** 2
+        min_area = (radius * 1.35) ** 2
         placed_centers: list[Vector] = []
 
         for face in eligible_faces:
@@ -605,31 +799,43 @@ def generate_spall_cutters(
                 continue
 
             frng = random.Random(f"spall:{seed}:{face.index}")
-            expected = (area / max(radius * radius * 6.0, 1e-4)) * density
+            expected = (area / max(radius * radius * 16.0, 1e-4)) * density
             count = int(expected) + (1 if frng.random() < (expected - int(expected)) else 0)
-            count = min(count, max(1, int(max_spalls * 0.35)))
+            count = min(count, max(1, int(max_spalls * 0.30)))
 
             f_center = face.calc_center_median()
             verts = [v.co for v in face.verts]
+            face_sharp_edges = [e for e in face.edges if e.index in sharp_edge_ids]
 
             for ci in range(count):
                 if len(islands) >= max_spalls:
                     break
-                # Sample inside convex combination of face vertices (biased slightly inside)
-                weights = [frng.random() + 0.15 for _ in verts]
-                w_sum = sum(weights)
-                pt = Vector((0.0, 0.0, 0.0))
-                for v_co, w in zip(verts, weights):
-                    pt += v_co * (w / w_sum)
-                # Pull 20% toward centroid to stay clear of edge borders
-                pt = pt.lerp(f_center, 0.25)
+                eff_rad = radius * frng.uniform(0.65, 1.30)
 
-                eff_rad = radius * frng.uniform(0.65, 1.35)
-                # Keep spalls separated on the same face
-                if any((pt - prev).length < eff_rad * 1.55 for prev in placed_centers):
+                # Bias ~70% of spalling near sharp edges/corners instead of polka-dotting wall centers
+                if face_sharp_edges and frng.random() < 0.72:
+                    anchor_e = face_sharp_edges[frng.randrange(len(face_sharp_edges))]
+                    e_pt = anchor_e.verts[0].co.lerp(anchor_e.verts[1].co, frng.uniform(0.15, 0.85))
+                    inward_vec = f_center - e_pt
+                    inward_len = inward_vec.length
+                    if inward_len > eff_rad * 1.5:
+                        offset_d = min(inward_len * 0.65, eff_rad * frng.uniform(1.15, 2.6))
+                        pt = e_pt + inward_vec.normalized() * offset_d
+                    else:
+                        pt = e_pt.lerp(f_center, 0.45)
+                else:
+                    weights = [frng.random() + 0.15 for _ in verts]
+                    w_sum = sum(weights)
+                    pt = Vector((0.0, 0.0, 0.0))
+                    for v_co, w in zip(verts, weights):
+                        pt += v_co * (w / w_sum)
+                    pt = pt.lerp(f_center, 0.25)
+
+                if any((pt - prev).length < eff_rad * 1.85 for prev in placed_centers):
                     continue
 
-                eff_depth = depth * frng.uniform(0.7, 1.25)
+                thickness = _measure_local_thickness(bvh, pt, -face.normal)
+                eff_depth = min(depth * frng.uniform(0.70, 1.15), thickness * 0.28)
                 isl = _build_spall_island(
                     pt, face.normal, eff_rad, eff_depth, ring_n, roughness, frng, seed + face.index * 41 + ci
                 )
@@ -652,6 +858,8 @@ def _build_crack_ribbon_island(
     normal: Vector,
     width: float,
     depth: float,
+    *,
+    root_taper: bool = False,
 ) -> CutterIsland | None:
     """Sweep a watertight closed V-wedge along polyline `pts` on `normal`."""
     if len(pts) < 2:
@@ -678,7 +886,11 @@ def _build_crack_ribbon_island(
             lat.normalize()
 
             s = i / float(max(1, n_pts - 1))
-            taper = math.sin(math.pi * (0.08 + 0.84 * s)) ** 0.6
+            if root_taper:
+                # Wide root at broken concrete edge -> tapers smoothly to a fine tip inside wall
+                taper = max(0.18, (1.0 - s) ** 0.75) * 1.25
+            else:
+                taper = math.sin(math.pi * (0.08 + 0.84 * s)) ** 0.6
             hw = max(0.001, width * 0.5 * taper)
             d = max(0.0015, depth * taper)
 
@@ -711,7 +923,7 @@ def generate_crack_cutters(
     params: dict,
     seed: int,
 ) -> list[CutterIsland]:
-    """Generate bounded jagged V-profile crack grooves across eligible concrete faces."""
+    """Generate edge-rooted jagged V-profile crack grooves propagating inward from broken borders."""
     if not params.get("enable_cracks", False):
         return []
     req_count = int(params.get("crack_count", 4))
@@ -726,14 +938,15 @@ def generate_crack_cutters(
     max_cracks = int(detail["max_cracks"])
     count = min(req_count, max_cracks)
 
-    bm, _edges, eligible_faces = _collect_eligible_geometry(src_mesh, params)
+    bm, eligible_edges, eligible_faces = _collect_eligible_geometry(src_mesh, params)
     try:
+        bvh = _build_bvh(bm)
+        sharp_edge_ids = {e.index for e in eligible_edges}
         candidates = [f for f in eligible_faces if f.calc_area() >= (crack_len * 0.25) ** 2 and len(f.verts) >= 3]
         if not candidates:
             return []
 
         rng = random.Random(f"cracks:{seed}")
-        # Sort by area descending with slight randomness so large walls get cracks first
         candidates.sort(key=lambda f: f.calc_area() * rng.uniform(0.5, 1.5), reverse=True)
 
         islands: list[CutterIsland] = []
@@ -741,32 +954,40 @@ def generate_crack_cutters(
             face = candidates[ci % len(candidates)]
             n = face.normal.normalized()
             f_center = face.calc_center_median()
-            # Project face verts to 2D margin bounds to clamp crack inside face
             verts = [v.co for v in face.verts]
             max_r = max((v - f_center).length for v in verts)
-            safe_r = max(0.02, max_r * 0.65)
+            safe_r = max(0.02, max_r * 0.88)
 
-            # Start near an edge or interior
-            start_v = verts[rng.randrange(len(verts))]
-            p_cur = start_v.lerp(f_center, rng.uniform(0.15, 0.75))
+            # Anchor crack root on an eligible sharp edge (or face edge) and propagate inward
+            anchor_edges = [e for e in face.edges if e.index in sharp_edge_ids] or list(face.edges)
+            anchor_e = anchor_edges[rng.randrange(len(anchor_edges))]
+            p_cur = anchor_e.verts[0].co.lerp(anchor_e.verts[1].co, rng.uniform(0.2, 0.8))
+            inward = f_center - p_cur
+            if inward.length_squared < 1e-8:
+                continue
+            inward.normalize()
+            # Pull root slightly inward so it cleanly meets edge chips without stray edge spikes
+            p_cur = p_cur + inward * min(0.02, max_r * 0.08)
+
             u, v = _ortho_basis(n)
-            dir_ang = rng.uniform(0.0, math.tau)
-            dir_vec = (u * math.cos(dir_ang) + v * math.sin(dir_ang)).normalized()
+            # Project inward direction onto face plane + slight angular offset
+            in_u = inward.dot(u)
+            in_v = inward.dot(v)
+            base_ang = math.atan2(in_v, in_u) + rng.uniform(-0.35, 0.35)
+            dir_vec = (u * math.cos(base_ang) + v * math.sin(base_ang)).normalized()
 
-            eff_len = min(crack_len * rng.uniform(0.6, 1.2), safe_r * 1.6)
-            n_segs = max(3, min(10, int(eff_len / min_seg)))
+            eff_len = min(crack_len * rng.uniform(0.65, 1.25), safe_r * 1.4)
+            n_segs = max(3, min(8, int(eff_len / min_seg)))
             step_len = eff_len / float(n_segs)
 
             pts = [p_cur]
             for _ in range(n_segs):
-                # Jagged angular kink
-                turn = rng.uniform(-0.65, 0.65)
+                turn = rng.uniform(-0.45, 0.45)
                 c, s = math.cos(turn), math.sin(turn)
                 du = dir_vec.dot(u)
                 dv = dir_vec.dot(v)
                 dir_vec = (u * (du * c - dv * s) + v * (du * s + dv * c)).normalized()
                 nxt = p_cur + dir_vec * step_len
-                # Keep inside safe radius around face center
                 if (nxt - f_center).length > safe_r:
                     nxt = f_center + (nxt - f_center).normalized() * safe_r
                 if (nxt - p_cur).length < 0.005:
@@ -774,7 +995,9 @@ def generate_crack_cutters(
                 pts.append(nxt)
                 p_cur = nxt
 
-            isl = _build_crack_ribbon_island(pts, n, crack_w, crack_d)
+            thickness = _measure_local_thickness(bvh, pts[0], -n)
+            eff_d = min(crack_d, thickness * 0.24)
+            isl = _build_crack_ribbon_island(pts, n, crack_w, eff_d, root_taper=True)
             if isl is not None:
                 islands.append(isl)
 
@@ -839,6 +1062,7 @@ def build_stamp_bmesh(
             0.65,
             rng,
             seed + 31,
+            clamp_shallow=False,
         )
 
     bm = bmesh.new()

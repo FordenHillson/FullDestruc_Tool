@@ -65,6 +65,7 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
     active_entries = info["live_entries"] or info["all_live"]
 
     # 1. Context Status + Live Tri Budget + Primary Entry
+    is_baked_view = bool(info["baked_entries"]) and not bool(info["live_entries"])
     status_box = layout.box()
     if info["live_entries"]:
         orig_tris = sum(int(e.get("orig_tris", 0)) for e in info["live_entries"])
@@ -78,16 +79,24 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         )
         if stamp_cnt > 0:
             status_box.label(text=f"Stamps active: {stamp_cnt}", **icons.icon_kw("click_place", "PIVOT_CURSOR"))
-    elif info["baked_entries"]:
-        e0 = info["baked_entries"][0]
-        status_box.label(
-            text=f"Baked · {e0.get('cur_tris', 0)} tris (Backup kept)",
-            **icons.icon_kw("apply_green", "CHECKMARK"),
+    elif is_baked_view:
+        orig_tris = sum(int(e.get("orig_tris", 0)) for e in info["baked_entries"])
+        cur_tris = sum(int(e.get("cur_tris", 0)) for e in info["baked_entries"])
+        delta = cur_tris - orig_tris
+        sign = "+" if delta >= 0 else ""
+        high_budget = cur_tris > 3500
+        hdr_row = status_box.row(align=True)
+        if high_budget:
+            hdr_row.alert = True
+        hdr_row.label(
+            text=f"Baked · {orig_tris} -> {cur_tris} ({sign}{delta})",
+            **(icons.icon_kw("stale_warn", "ERROR") if high_budget else icons.icon_kw("apply_green", "CHECKMARK")),
         )
         pair = status_box.row(align=True)
         pair.scale_y = 1.35
         pair.operator("fdt.damage_reedit", text="Re-edit", **icons.icon_kw("reedit_cyan", "GREASEPENCIL"))
         pair.operator("fdt.damage_revert", text="Revert", **icons.icon_kw("cancel_red", "LOOP_BACK"))
+        status_box.label(text="Click Re-edit to adjust settings", icon="INFO")
     elif info["all_live"]:
         orig_tris = sum(int(e.get("orig_tris", 0)) for e in info["all_live"])
         cur_tris = sum(int(e.get("cur_tris", 0)) for e in info["all_live"])
@@ -113,8 +122,11 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
             **icons.icon_kw("start_orange", "MOD_DECIM"),
         )
 
+    tuning_col = layout.column(align=False)
+    tuning_col.enabled = not is_baked_view
+
     # 2. Concrete Presets, Detail Level & Seed
-    preset_box = layout.box()
+    preset_box = tuning_col.box()
     p_row = preset_box.row(align=True)
     for key, label in (("LIGHT", "Light"), ("MEDIUM", "Medium"), ("HEAVY", "Heavy")):
         op = p_row.operator(
@@ -133,7 +145,7 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
     s_row.operator("fdt.damage_randomize_seed", text="", icon="FILE_REFRESH")
 
     # 3. Targeting Mode & Click-to-Stamp
-    tgt_box = layout.box()
+    tgt_box = tuning_col.box()
     tgt_box.prop(dmg, "target_mode", text="Target")
     if dmg.target_mode == "AUTO_SHARP":
         tgt_box.prop(dmg, "sharp_angle_deg", text="Sharp Angle")
@@ -155,13 +167,13 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
     if has_stamps:
         stamp_row.operator("fdt.damage_clear_stamps", text="", **icons.icon_kw("trash_red", "TRASH"))
 
+    tgt_box.prop(dmg, "stamp_type", text="Stamp")
     st_sub = tgt_box.row(align=True)
-    st_sub.prop(dmg, "stamp_type", text="")
-    st_sub.prop(dmg, "stamp_radius_mm", text="Size")
-    st_sub.prop(dmg, "stamp_depth_mm", text="Depth")
+    st_sub.prop(dmg, "stamp_radius_mm", text="R (mm)")
+    st_sub.prop(dmg, "stamp_depth_mm", text="D (mm)")
 
     # 4. Concrete Damage Modules (4 collapsible sections)
-    edge_box = layout.box()
+    edge_box = tuning_col.box()
     if _section_header(edge_box, dmg, "ui_show_edge", "enable_edge_chip", "Edge Chipping"):
         col = edge_box.column(align=True)
         col.enabled = dmg.enable_edge_chip
@@ -170,14 +182,14 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         col.prop(dmg, "edge_coverage", slider=True)
         col.prop(dmg, "edge_roughness", slider=True)
 
-    corner_box = layout.box()
+    corner_box = tuning_col.box()
     if _section_header(corner_box, dmg, "ui_show_corner", "enable_corner_break", "Corner Breaks"):
         col = corner_box.column(align=True)
         col.enabled = dmg.enable_corner_break
         col.prop(dmg, "corner_depth_mm")
         col.prop(dmg, "corner_chance", slider=True)
 
-    spall_box = layout.box()
+    spall_box = tuning_col.box()
     if _section_header(spall_box, dmg, "ui_show_spall", "enable_spalling", "Surface Spalling"):
         col = spall_box.column(align=True)
         col.enabled = dmg.enable_spalling
@@ -185,7 +197,7 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         col.prop(dmg, "spall_radius_mm")
         col.prop(dmg, "spall_depth_mm")
 
-    crack_box = layout.box()
+    crack_box = tuning_col.box()
     if _section_header(crack_box, dmg, "ui_show_crack", "enable_cracks", "Crack Grooves"):
         col = crack_box.column(align=True)
         col.enabled = dmg.enable_cracks
@@ -195,12 +207,18 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         col.prop(dmg, "crack_depth_mm")
 
     # 5. Inner Concrete Material & Game-Ready Output Options
-    mat_box = layout.box()
+    mat_box = tuning_col.box()
     mat_row = mat_box.row(align=True)
     resolved_mat = de.resolve_inner_material(scene, dmg)
     if resolved_mat is None:
         mat_row.alert = True
     mat_row.prop(dmg, "inner_material", text="Inner Mat")
+    pick_op = mat_row.operator(
+        "fdt.pick_surface_material",
+        text="",
+        **icons.icon_kw("eyedropper", "EYEDROPPER"),
+    )
+    pick_op.target = "DAMAGE"
 
     out_hdr = mat_box.row(align=True)
     out_hdr.prop(
@@ -212,6 +230,9 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
     )
     if dmg.ui_show_output:
         ocol = mat_box.column(align=True)
+        budget_row = ocol.row(align=True)
+        budget_row.prop(dmg, "target_added_tris", text="Max +Tris")
+        budget_row.prop(dmg, "simplify_strength", text="Simplify", slider=True)
         uv_row = ocol.row(align=True)
         uv_row.prop(dmg, "texel_per_meter", text="Texel")
         uv_row.prop(dmg, "texture_size", text="Size")

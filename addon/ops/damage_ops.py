@@ -719,6 +719,8 @@ class FDT_OT_damage_bake(bpy.types.Operator):
                     texture_size=float(params["texture_size"]),
                     detail_level=str(params["detail_level"]),
                     apply_weighted_normal=bool(params["apply_weighted_normal"]),
+                    simplify_strength=float(params["simplify_strength"]),
+                    target_added_tris=int(params["target_added_tris"]),
                 )
 
                 ds.remove_stamps_for_did(did)

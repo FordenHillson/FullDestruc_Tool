@@ -62,8 +62,16 @@ def _pick_material_name_from_mouse(context: bpy.types.Context, event: bpy.types.
 class FDT_OT_pick_surface_material(bpy.types.Operator):
     bl_idname = "fdt.pick_surface_material"
     bl_label = "Pick Cut Material from Surface"
-    bl_description = "Click any surface in the 3D Viewport to set its material as the Cut Material (ESC / Right-Click to cancel)"
+    bl_description = "Click any surface in the 3D Viewport to set its material (ESC / Right-Click to cancel)"
     bl_options = {"REGISTER", "UNDO"}
+
+    target: bpy.props.EnumProperty(
+        items=[
+            ("APPLE_BITE", "Apple Bite", "Assign picked material to Apple Bite Cut Material"),
+            ("DAMAGE", "Damage", "Assign picked material to Concrete Damage Inner Material"),
+        ],
+        default="APPLE_BITE",
+    )
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != "VIEW_3D":
@@ -91,18 +99,28 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
 
             # Assign via deferred timer (50 ms) so EEVEE Next never compiles during cursor-restore redraw
             picked_name = str(mat_name)
+            pick_target = str(self.target or "APPLE_BITE")
 
             def _deferred_assign():
                 mat = bpy.data.materials.get(picked_name)
                 if mat is None:
                     return None
                 scene = getattr(bpy.context, "scene", None)
-                settings = getattr(scene, "fdt_settings", None) if scene is not None else None
-                if settings is not None:
-                    try:
-                        settings.cut_material = mat
-                    except Exception as exc:
-                        print(f"[FullDestruc_Tool] Deferred cut_material assign failed: {exc}")
+                if scene is not None:
+                    if pick_target == "DAMAGE":
+                        dmg = getattr(scene, "fdt_damage", None)
+                        if dmg is not None:
+                            try:
+                                dmg.inner_material = mat
+                            except Exception as exc:
+                                print(f"[FullDestruc_Tool] Deferred inner_material assign failed: {exc}")
+                    else:
+                        settings = getattr(scene, "fdt_settings", None)
+                        if settings is not None:
+                            try:
+                                settings.cut_material = mat
+                            except Exception as exc:
+                                print(f"[FullDestruc_Tool] Deferred cut_material assign failed: {exc}")
                 try:
                     for window in bpy.context.window_manager.windows:
                         for area in window.screen.areas:
@@ -112,7 +130,8 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
                 return None
 
             bpy.app.timers.register(_deferred_assign, first_interval=0.05)
-            self.report({"INFO"}, f"Cut Material set: {picked_name}")
+            label_tgt = "Inner Concrete" if pick_target == "DAMAGE" else "Cut Material"
+            self.report({"INFO"}, f"{label_tgt} set: {picked_name}")
             return {"FINISHED"}
 
         # Allow camera navigation while picking
