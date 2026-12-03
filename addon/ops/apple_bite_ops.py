@@ -487,7 +487,7 @@ def _draw_hud_callback():
             cname = entry.display_name
             if entry.muted:
                 blf.color(font_id, 0.6, 0.6, 0.6, 0.8)
-                label = f"[{cname}] (พัก)"
+                label = f"[{cname}] (paused)"
             else:
                 blf.color(font_id, r, g, b, 1.0)
                 label = f"[{cname}]"
@@ -572,7 +572,7 @@ class FDT_OT_applebite_reedit(bpy.types.Operator):
             info = apple_bite.detect_step1_action(context)
             sid = info.get("session_id") or ""
         if not sid:
-            self.report({"WARNING"}, "ไม่พบงานตัดเดิมของชิ้นที่เลือก")
+            self.report({"WARNING"}, "No previous cut found for the selected piece")
             return {"CANCELLED"}
         ok, msg, _ = apple_bite.resume_session(
             context, sid, rollback_descendants=bool(self.rollback_descendants)
@@ -811,7 +811,7 @@ class FDT_OT_applebite_exit(bpy.types.Operator):
 class FDT_OT_applebite_cancel(bpy.types.Operator):
     bl_idname = "fdt.applebite_cancel"
     bl_label = "Cancel & Restore Originals"
-    bl_description = "ยกเลิกงานตัดทั้งหมดและคืนโมเดลต้นฉบับจาก Protected Vault (ถ้าต้องการเก็บกล่องตัดไว้แก้ต่อให้ใช้ Pause แทน)"
+    bl_description = "Cancel all cuts and restore the original mesh from the Protected Vault (use Pause instead if you want to keep the cutters for later edits)"
     bl_options = {"REGISTER", "UNDO"}
 
     _confirm_cutter_count: int = 0
@@ -866,7 +866,7 @@ class FDT_OT_applebite_reset_original(bpy.types.Operator):
             info = apple_bite.detect_step1_action(context)
             self.session_id = info.get("session_id") or ""
         if not self.session_id:
-            self.report({"WARNING"}, "ไม่พบงานตัดของชิ้นที่เลือก")
+            self.report({"WARNING"}, "No cut found for the selected piece")
             return {"CANCELLED"}
         return context.window_manager.invoke_props_dialog(self, width=360)
 
@@ -897,7 +897,7 @@ class FDT_OT_applebite_reset_original(bpy.types.Operator):
             info = apple_bite.detect_step1_action(context)
             sid = info.get("session_id") or ""
         if not sid:
-            self.report({"WARNING"}, "ไม่พบงานตัดของชิ้นที่เลือก")
+            self.report({"WARNING"}, "No cut found for the selected piece")
             return {"CANCELLED"}
         ok, msg, _restored = apple_bite.reset_to_original(context, sid)
         _set_status(context, msg)
@@ -907,7 +907,7 @@ class FDT_OT_applebite_reset_original(bpy.types.Operator):
 
 class FDT_OT_applebite_add_box(bpy.types.Operator):
     bl_idname = "fdt.applebite_add_box"
-    bl_label = "+ วางกล่องตัด"
+    bl_label = "+ Add Box Cutter"
     bl_description = "Spawn a new Box Cutter at the center of the selected building, ready to move/scale (G/R/S)"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -924,7 +924,7 @@ class FDT_OT_applebite_add_box(bpy.types.Operator):
 
 class FDT_OT_applebite_add_adjacent_box(bpy.types.Operator):
     bl_idname = "fdt.applebite_add_adjacent_box"
-    bl_label = "ต่อกล่องชิดขอบ"
+    bl_label = "Add Adjacent Box"
     bl_description = "Spawn a clean Box cutter flush-adjacent with a small overlap so no thin slivers are left"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -984,7 +984,7 @@ class FDT_OT_applebite_duplicate_cutter(bpy.types.Operator):
 
 class FDT_OT_applebite_add_mesh(bpy.types.Operator):
     bl_idname = "fdt.applebite_add_mesh"
-    bl_label = "+ ใช้โมเดลที่เลือกเป็นตัวตัด"
+    bl_label = "+ Use Selected as Cutter"
     bl_description = "Convert currently selected custom mesh object(s) into Apple Bite cutters"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -1051,7 +1051,7 @@ class FDT_OT_applebite_draw_sculpt_cutter(bpy.types.Operator):
             if bool(context.active_object.get(apple_bite.CUTTER_PROP, False)):
                 cname = context.active_object.name
         if not cname:
-            msg = "กรุณาเลือกตัวตัดที่ต้องการวาดแต่งก่อนครับ"
+            msg = "Please select the cutter you want to sculpt first"
             _set_status(context, msg)
             self.report({"WARNING"}, msg)
             return {"CANCELLED"}
@@ -1117,7 +1117,7 @@ class FDT_OT_applebite_pick_palette_color(bpy.types.Operator):
         else:
             targets = apple_bite.get_selected_session_cutters(context)
         updated = apple_bite.set_cutters_color(context, targets, rgba, update_brush=True)
-        msg = f"เลือกสีแล้ว (อัปเดตตัวตัด {updated} อัน)" if updated else "ตั้งสี Active Color สำหรับตัวตัดถัดไปแล้ว"
+        msg = f"Selected color (updated {updated} cutter(s))" if updated else "Set Active Color for next cutters"
         _set_status(context, msg)
         return {"FINISHED"}
 
@@ -1234,7 +1234,7 @@ class FDT_OT_applebite_select_cutter(bpy.types.Operator):
     def execute(self, context):
         ok = apple_bite.select_cutter(context, self.cutter_name)
         if ok:
-            _set_status(context, f"เลือกตัวตัด '{self.cutter_name}' แล้ว — กด G/R/S เพื่อปรับตำแหน่ง")
+            _set_status(context, f"Cutter '{self.cutter_name}' selected — press G/R/S to adjust it")
         return {"FINISHED"} if ok else {"CANCELLED"}
 
 
@@ -1349,7 +1349,7 @@ class FDT_OT_applebite_apply(bpy.types.Operator):
 
 class FDT_OT_applebite_interactive(bpy.types.Operator):
     bl_idname = "fdt.applebite_interactive"
-    bl_label = "จิ้มวางบนผิว (Ctrl+คลิกขวา)"
+    bl_label = "Click to Place (Ctrl+RMB)"
     bl_description = "Ctrl+RMB on any wall surface to place a Box Cutter aligned to the surface; ESC to stop"
 
     def modal(self, context, event):
@@ -1362,7 +1362,7 @@ class FDT_OT_applebite_interactive(bpy.types.Operator):
 
         if event.type == "ESC" and event.value == "PRESS":
             _remove_hud_handler()
-            _set_status(context, "หยุดโหมดจิ้มวางแล้ว (ยังอยู่ในงานตัด ปรับกล่องต่อหรือกด Apply ได้)")
+            _set_status(context, "Click-to-place mode stopped (still in the cut session — keep adjusting boxes or press Apply)")
             if context.area:
                 context.area.tag_redraw()
             return {"FINISHED"}
@@ -1401,7 +1401,7 @@ class FDT_OT_applebite_interactive(bpy.types.Operator):
 
         if _interactive_active:
             _remove_hud_handler()
-            _set_status(context, "ปิดโหมดจิ้มวางแล้ว")
+            _set_status(context, "Click-to-place mode off")
             return {"FINISHED"}
 
         _ensure_wire_overlay()
@@ -1410,7 +1410,7 @@ class FDT_OT_applebite_interactive(bpy.types.Operator):
             _draw_hud_callback, (), "WINDOW", "POST_PIXEL"
         )
         context.window_manager.modal_handler_add(self)
-        _set_status(context, "เปิดโหมดจิ้มวางแล้ว: กด Ctrl+คลิกขวา บนผิวตึกเพื่อวางกล่อง (ESC เพื่อหยุด)")
+        _set_status(context, "Click-to-place mode on: press Ctrl+RMB on a wall surface to place a box (ESC to stop)")
         if context.area:
             context.area.tag_redraw()
         return {"RUNNING_MODAL"}
@@ -1451,10 +1451,10 @@ class FDT_OT_applebite_fill_cut_caps(bpy.types.Operator):
 
 
 _VIEW_MODE_LABELS = {
-    "ALL": "All — ตึกหลัก + ชิ้นที่ตัด + กล่องตัด",
-    "PIECES": "Piece Only — เฉพาะชิ้นที่ตัดของกล่องตัดที่เลือก",
-    "MAIN": "Hole Only — ตึกหลักที่มีรู + กล่องตัด",
-    "MAIN_WIRE": "Hole + Wire — ตึกหลัก solid + ชิ้นที่ตัดเป็น wireframe สีของตัวตัด",
+    "ALL": "All — main building + cut pieces + cutters",
+    "PIECES": "Piece Only — only the cut pieces of the selected cutter(s)",
+    "MAIN": "Hole Only — main building with the hole + cutters",
+    "MAIN_WIRE": "Hole + Wire — solid main building + cut pieces as cutter-colored wireframe",
 }
 
 

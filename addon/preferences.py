@@ -20,6 +20,7 @@ class FDT_AddonPreferences(bpy.types.AddonPreferences):
         layout = self.layout
         layout.label(text="FullDestruc Tool Settings (Blender 5.2+)", icon="TOOL_SETTINGS")
         layout.prop(self, "svn_texture_path")
+        layout.operator("fdt.import_red_panda_settings", icon="IMPORT")
         box = layout.box()
         box.label(text="Quick Shortcut: Alt + Shift + Q (Floating Pie Menu)", icon="KEYINGSET")
 

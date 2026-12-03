@@ -67,26 +67,26 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != "VIEW_3D":
-            self.report({"WARNING"}, "กรุณากดหลอดดูดจากหน้าต่าง 3D View")
+            self.report({"WARNING"}, "Please use the eyedropper from the 3D Viewport window")
             return {"CANCELLED"}
 
         context.window.cursor_modal_set("EYEDROPPER")
         context.window_manager.modal_handler_add(self)
-        self.report({"INFO"}, "คลิกซ้ายบนผิวโมเดลเพื่อดูด Material (คลิกขวา / ESC เพื่อยกเลิก)")
+        self.report({"INFO"}, "Left-click a model surface to pick its material (Right-click / ESC to cancel)")
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
         if event.type in {"ESC", "RIGHTMOUSE"}:
             context.window.cursor_modal_restore()
-            self.report({"INFO"}, "ยกเลิกการดูด Material แล้ว")
+            self.report({"INFO"}, "Material picking cancelled")
             return {"CANCELLED"}
 
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
             context.window.cursor_modal_restore()
             mat_name, hit_obj = _pick_material_name_from_mouse(context, event)
             if mat_name is None:
-                target_name = hit_obj.name if hit_obj is not None else "พื้นผิว"
-                self.report({"WARNING"}, f"ไม่พบ Material บน {target_name}")
+                target_name = hit_obj.name if hit_obj is not None else "the surface"
+                self.report({"WARNING"}, f"No material found on {target_name}")
                 return {"CANCELLED"}
 
             # Assign via deferred timer (50 ms) so EEVEE Next never compiles during cursor-restore redraw
@@ -112,7 +112,7 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
                 return None
 
             bpy.app.timers.register(_deferred_assign, first_interval=0.05)
-            self.report({"INFO"}, f"เลือก Cut Material: {picked_name}")
+            self.report({"INFO"}, f"Cut Material set: {picked_name}")
             return {"FINISHED"}
 
         # Allow camera navigation while picking

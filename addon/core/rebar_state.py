@@ -566,7 +566,7 @@ def delete_guard(sid, scene=None) -> tuple[bool, str]:
     if remaining:
         return (
             False,
-            f"ลบไม่ได้ — ยังมี {len(remaining)} face ที่ถูก tag อยู่ ให้กด Clear Faces ก่อน",
+            f"Cannot delete — {len(remaining)} face(s) are still tagged, press Clear Faces first",
         )
     return True, ""
 

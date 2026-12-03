@@ -38,7 +38,7 @@ class FDT_MT_quick_pie(bpy.types.Menu):
 class FDT_OT_quick_popup(bpy.types.Operator):
     bl_idname = "fdt.quick_popup"
     bl_label = "FullDestruc Quick Tune"
-    bl_description = "หน้าต่างปรับค่าด่วนใต้เมาส์ (Zone, Rough, Cut Material และ UV)"
+    bl_description = "Quick-tune dialog under the mouse (Zone, Rough, Cut Material and UV)"
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=320)

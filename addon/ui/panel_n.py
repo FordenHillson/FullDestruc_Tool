@@ -10,12 +10,20 @@ from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
 from .panel_rebar import draw as draw_rebar_section
+from .panel_fracture import draw_fracture as draw_fracture_section
+from .panel_tools import draw_batch as draw_batch_section
+from .panel_tools import draw_brick as draw_brick_section
+from .panel_tools import draw_cleanup as draw_cleanup_section
+from .panel_tools import draw_naming as draw_naming_section
 
 
 # Zen UV-style left tool rail: (tool_id, custom_icon_name, blender_fallback_icon)
 _TOOL_TABS: tuple[tuple[str, str, str], ...] = (
     ("APPLE_BITE", "tool_apple_bite", "MOD_BOOLEAN"),
+    ("FRACTURE", "", "MOD_EXPLODE"),
+    ("BRICK", "", "MOD_BUILD"),
     ("REBAR", "tool_rebar", "MOD_CURVE"),
+    ("NAMING", "rename_pen", "SORTALPHA"),
     ("CLEANUP", "tool_cleanup", "BRUSH_DATA"),
     ("BATCH", "tool_batch", "MOD_ARRAY"),
 )
@@ -271,16 +279,19 @@ class FDT_UL_cutter_layers(bpy.types.UIList):
 class FDT_OT_set_active_tool(bpy.types.Operator):
     bl_idname = "fdt.set_active_tool"
     bl_label = "Select Tool"
-    bl_description = "เลือกเครื่องมือที่แสดงรายละเอียดด้านขวา — เช่น Apple Bite สำหรับตัดผิว หรือ Rebar สำหรับใส่เหล็ก"
+    bl_description = "Pick the tool whose details show on the right — e.g. Apple Bite to cut surfaces, or Rebar to add bars"
     bl_options = {"REGISTER"}
 
     tool: bpy.props.EnumProperty(
         name="Tool",
         items=[
             ("APPLE_BITE", "Apple Bite", "Cut & Zones"),
+            ("FRACTURE", "Fracture", "Cell Fracture + Roughness + Physics"),
+            ("BRICK", "Brick", "Brick Generator"),
             ("REBAR", "Rebar", "Concrete Rebars"),
+            ("NAMING", "Naming", "Set Name ID / Validate Name / Merge / Type View"),
             ("CLEANUP", "Cleanup", "Cleanup tools"),
-            ("BATCH", "Batch", "Reserved"),
+            ("BATCH", "Batch", "Batch pipeline"),
         ],
         default="APPLE_BITE",
     )
@@ -479,17 +490,30 @@ class FDT_PT_main_panel(bpy.types.Panel):
             hdr.operator("fdt.open_qt_window", text="", **icons.icon_kw("window_qt", "WINDOW"))
             draw_rebar_section(detail, context, force_open=True)
 
+        elif active == "FRACTURE":
+            hdr = detail.row(align=True)
+            hdr.label(text="Fracture", icon="MOD_EXPLODE")
+            draw_fracture_section(detail, context)
+
+        elif active == "BRICK":
+            hdr = detail.row(align=True)
+            hdr.label(text="Brick Generator", icon="MOD_BUILD")
+            draw_brick_section(detail, context)
+
+        elif active == "NAMING":
+            hdr = detail.row(align=True)
+            hdr.label(text="Naming & Validate", **icons.icon_kw("rename_pen", "SORTALPHA"))
+            draw_naming_section(detail, context)
+
         elif active == "CLEANUP":
             hdr = detail.row(align=True)
             hdr.label(text="Cleanup", **icons.icon_kw("tool_cleanup", "BRUSH_DATA"))
-            box_clean = detail.box()
-            box_clean.label(text="Find Texture / Del by Mat / Replace / Fix Slots", icon="INFO")
+            draw_cleanup_section(detail, context)
 
         elif active == "BATCH":
             hdr = detail.row(align=True)
             hdr.label(text="Batch", **icons.icon_kw("tool_batch", "MOD_ARRAY"))
-            box_batch = detail.box()
-            box_batch.label(text="Reserved for future Batch Pipeline", icon="TIME")
+            draw_batch_section(detail, context)
 
     def _draw_step1_idle(self, layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         info = apple_bite.detect_step1_action(context)

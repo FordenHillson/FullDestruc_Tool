@@ -585,11 +585,11 @@ def assign_cut_material_to_objects(
 ) -> tuple[bool, str, int]:
     """Assign/replace cut-face material on already-applied meshes (only faces with fdt_orig < 0.5)."""
     if material is None:
-        return False, "กรุณาเลือก Cut Material ก่อนครับ", 0
+        return False, "Please select a Cut Material first", 0
 
     mesh_objs = [o for o in objects if o is not None and o.type == "MESH" and o.data is not None]
     if not mesh_objs:
-        return False, "กรุณาเลือกโมเดลที่ต้องการเปลี่ยน Material หน้าตัด", 0
+        return False, "Please select the model(s) whose cut faces should get the material", 0
 
     updated_objs = 0
     total_faces = 0
@@ -628,9 +628,9 @@ def assign_cut_material_to_objects(
         total_faces += len(target_poly_indices)
 
     if updated_objs == 0:
-        return False, "ไม่พบหน้าตัด (fdt_orig) บนชิ้นที่เลือก", 0
+        return False, "No cut faces (fdt_orig) found on the selected pieces", 0
 
-    return True, f"ใส่ Material '{material.name}' ให้หน้าตัด {total_faces} หน้า ({updated_objs} ชิ้น) แล้ว", updated_objs
+    return True, f"Applied material '{material.name}' to {total_faces} cut face(s) on {updated_objs} object(s)", updated_objs
 
 
 def init_cutter_rough_settings(
@@ -911,7 +911,7 @@ def enter_session(
 
     valid_targets = [obj for obj in candidates if is_valid_target_mesh(obj)]
     if not valid_targets:
-        return False, "กรุณาเลือกโมเดลตึกอย่างน้อย 1 ชิ้นก่อนเริ่มตัด", None
+        return False, "Please select at least 1 building mesh before starting the cut", None
 
     # Ensure matrix_world is up-to-date before cloning transforms
     context.view_layer.update()
@@ -989,7 +989,7 @@ def enter_session(
     with profiler.action_scope("ENTER_SESSION", session_id):
         rebuild_session(context)
     safe_select_objects(context, result_objs)
-    return True, f"เริ่มตัด {len(valid_targets)} ชิ้นแล้ว — กด '+ วางกล่องตัด' เพื่อเริ่มได้เลย", session
+    return True, f"Cutting {len(valid_targets)} piece(s) — press '+ Add Box Cutter' to get started", session
 
 
 _REEDIT_KEEP_VISIBLE_TYPES = frozenset({"CAMERA", "LIGHT", "LIGHT_PROBE"})
@@ -1071,7 +1071,7 @@ def resume_session(
     scene = context.scene
     sess = load_stored_session_by_id(session_id)
     if sess is None:
-        return False, f"ไม่พบข้อมูลงานตัด '{session_id}'", None
+        return False, f"Cut session data for '{session_id}' not found", None
 
     descendants = get_descendant_sessions(scene, session_id)
     if descendants:
@@ -1132,7 +1132,7 @@ def resume_session(
     elif results_col is not None:
         safe_select_objects(context, list(results_col.objects))
 
-    return True, f"เปิดงานตัด '{session_id}' กลับมาแก้ไขแล้ว", sess
+    return True, f"Re-opened cut session '{session_id}' for editing", sess
 
 
 def _remove_objects_in_collection(col: bpy.types.Collection | None) -> None:
@@ -1585,12 +1585,12 @@ def add_box_cutter(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", None
+        return False, "Apple Bite mode has not been started", None
 
     cols = session.get_collections()
     cutters_col = cols["cutters"]
     if cutters_col is None:
-        return False, "ไม่พบโฟลเดอร์ตัวตัด", None
+        return False, "Cutter folder not found", None
 
     settings = _get_settings(scene)
     rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
@@ -1645,7 +1645,7 @@ def add_box_cutter(
     with profiler.action_scope("ADD_BOX", cutter.name):
         rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"วางกล่องตัด '{cutter.name}' แล้ว — กด G/R/S ขยับได้เลย", cutter
+    return True, f"Placed box cutter '{cutter.name}' — press G/R/S to move it", cutter
 
 
 def add_mesh_data_cutter(
@@ -1659,17 +1659,17 @@ def add_mesh_data_cutter(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", None
+        return False, "Apple Bite mode has not been started", None
 
     cols = session.get_collections()
     cutters_col = cols["cutters"]
     if cutters_col is None:
-        return False, "ไม่พบโฟลเดอร์ตัวตัด", None
+        return False, "Cutter folder not found", None
 
     verts_list = [(float(v[0]), float(v[1]), float(v[2])) for v in vertices]
     faces_list = [tuple(int(i) for i in f) for f in faces]
     if len(verts_list) < 4 or len(faces_list) < 4:
-        return False, "รูปทรงที่วาดมีจุดไม่พอสำหรับสร้างตัวตัด", None
+        return False, "The drawn shape has not enough points to build a cutter", None
 
     # Center local geometry at bounding-box center so G/R/S and 3D Gear Gizmo sit neatly on the cutter
     xs = [v[0] for v in verts_list]
@@ -1712,13 +1712,13 @@ def add_mesh_data_cutter(
     with profiler.action_scope("ADD_DRAW_CUTTER", cutter.name):
         rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"สร้างตัวตัดจากเส้นวาด '{cutter.name}' แล้ว", cutter
+    return True, f"Built cutter from the drawn shape '{cutter.name}'", cutter
 
 
 _SCULPT_OP_LABELS: dict[str, str] = {
-    "DIFFERENCE": "ปาดออก (Carve Out)",
-    "INTERSECT": "เก็บเฉพาะข้างใน (Keep Inside)",
-    "UNION": "ต่อเติมเพิ่ม (Add Shape)",
+    "DIFFERENCE": "Carve Out",
+    "INTERSECT": "Keep Inside",
+    "UNION": "Add Shape",
 }
 
 
@@ -1821,11 +1821,11 @@ def sculpt_existing_cutter_with_mesh_data(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", None
+        return False, "Apple Bite mode has not been started", None
 
     cutter = bpy.data.objects.get(cutter_name)
     if cutter is None or cutter.type != "MESH" or not bool(cutter.get(CUTTER_PROP, False)):
-        return False, f"ไม่พบตัวตัด '{cutter_name}'", None
+        return False, f"Cutter '{cutter_name}' not found", None
 
     op_type = (operation or "DIFFERENCE").upper()
     if op_type not in ("DIFFERENCE", "INTERSECT", "UNION"):
@@ -1834,7 +1834,7 @@ def sculpt_existing_cutter_with_mesh_data(
     verts_list = [(float(v[0]), float(v[1]), float(v[2])) for v in vertices]
     faces_list = [tuple(int(i) for i in f) for f in faces]
     if len(verts_list) < 4 or len(faces_list) < 4:
-        return False, "รูปทรงที่วาดมีจุดไม่พอสำหรับแต่งตัวตัด", None
+        return False, "The drawn shape has not enough points to sculpt the cutter", None
 
     cols = session.get_collections()
     temp_col = cols.get("cutters") or scene.collection
@@ -1908,7 +1908,7 @@ def sculpt_existing_cutter_with_mesh_data(
                 if eff_mesh is None or len(eff_mesh.polygons) == 0:
                     if eff_mesh is not None:
                         bpy.data.meshes.remove(eff_mesh)
-                    return False, "เส้นที่วาดไม่ซ้อนกับพื้นที่ Face Mask ที่เลือก (ยกเลิกอัตโนมัติ)", None
+                    return False, "The drawn line does not overlap the selected Face Mask area (cancelled automatically)", None
 
                 eff_obj = bpy.data.objects.new("_FDT_TempMaskedTool", eff_mesh)
                 temp_col.objects.link(eff_obj)
@@ -1953,7 +1953,7 @@ def sculpt_existing_cutter_with_mesh_data(
     if new_mesh is None or len(new_mesh.polygons) == 0:
         if new_mesh is not None:
             bpy.data.meshes.remove(new_mesh)
-        return False, "รูปที่วาดไม่ซ้อนกับตัวตัดเดิม หรือปาดตัวตัดหายไปทั้งหมด (ยกเลิกอัตโนมัติ)", None
+        return False, "The drawn shape does not overlap the original cutter, or the carve removed everything (cancelled automatically)", None
 
     # Recenter local vertices around bbox center and ensure clean outward normals
     bm = bmesh.new()
@@ -1962,7 +1962,7 @@ def sculpt_existing_cutter_with_mesh_data(
     if len(bm.verts) < 4 or len(bm.faces) < 4:
         bm.free()
         bpy.data.meshes.remove(new_mesh)
-        return False, "ผลลัพธ์หลังตัดแต่งมีเหลี่ยมไม่พอ (ยกเลิกอัตโนมัติ)", None
+        return False, "The result has not enough geometry after sculpting (cancelled automatically)", None
 
     min_l = Vector((float("inf"), float("inf"), float("inf")))
     max_l = Vector((float("-inf"), float("-inf"), float("-inf")))
@@ -1997,8 +1997,8 @@ def sculpt_existing_cutter_with_mesh_data(
     rebuild_session(context)
     safe_select_objects(context, [cutter], active=cutter)
     op_label = _SCULPT_OP_LABELS.get(op_type, op_type)
-    mask_tag = f" [Mask {len(mask_face_indices)} หน้า / ลึก {float(mask_depth):.2f}m]" if (used_mask and mask_face_indices) else ""
-    return True, f"แต่งตัวตัด '{cutter.name}' แบบ {op_label}{mask_tag} เรียบร้อย (กด Ctrl+Z ย้อนกลับได้)", cutter
+    mask_tag = f" [Mask {len(mask_face_indices)} face(s) / depth {float(mask_depth):.2f}m]" if (used_mask and mask_face_indices) else ""
+    return True, f"Sculpted cutter '{cutter.name}' with {op_label}{mask_tag} (Ctrl+Z to undo)", cutter
 
 
 _DIR_VECTORS: dict[str, tuple[int, float]] = {
@@ -2048,12 +2048,12 @@ def add_adjacent_box_cutter(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", None
+        return False, "Apple Bite mode has not been started", None
 
     cols = session.get_collections()
     cutters_col = cols["cutters"]
     if cutters_col is None:
-        return False, "ไม่พบโฟลเดอร์ตัวตัด", None
+        return False, "Cutter folder not found", None
 
     # Find reference cutter: active/selected cutter, else last cutter in session
     ref_cutter = None
@@ -2070,7 +2070,7 @@ def add_adjacent_box_cutter(
         if valid:
             ref_cutter = valid[-1][0]
     if ref_cutter is None:
-        return False, "กรุณาวางกล่องตัดอันแรกก่อน แล้วค่อยกดต่อกล่องชิดขอบ", None
+        return False, "Place the first box cutter first, then use Add Adjacent Box", None
 
     context.view_layer.update()
     axis_idx, sign = _DIR_VECTORS.get(direction.upper(), (0, 1.0))
@@ -2143,7 +2143,7 @@ def add_adjacent_box_cutter(
     save_session(scene, session)
     rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"วางกล่องใหม่ชิดขอบ ({direction}) '{cutter.name}' เรียบร้อย (เหลื่อมกัน {safe_overlap*100:.1f} ซม.)", cutter
+    return True, f"Placed adjacent box ({direction}) '{cutter.name}' (overlap {safe_overlap*100:.1f} cm)", cutter
 
 
 def duplicate_selected_cutters(
@@ -2154,12 +2154,12 @@ def duplicate_selected_cutters(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", []
+        return False, "Apple Bite mode has not been started", []
 
     cols = session.get_collections()
     cutters_col = cols["cutters"]
     if cutters_col is None:
-        return False, "ไม่พบโฟลเดอร์ตัวตัด", []
+        return False, "Cutter folder not found", []
 
     if cutters is None:
         sources = [o for o in context.selected_objects if o is not None and bool(o.get(CUTTER_PROP, False))]
@@ -2171,7 +2171,7 @@ def duplicate_selected_cutters(
         sources = [o for o in cutters if o is not None and bool(o.get(CUTTER_PROP, False))]
 
     if not sources:
-        return False, "กรุณาเลือกกล่องตัดที่ต้องการ Duplicate ก่อน", []
+        return False, "Please select the cutter(s) to duplicate first", []
 
     entry_by_name = {c.name: c for c in session.cutters}
     created: list[bpy.types.Object] = []
@@ -2206,16 +2206,16 @@ def duplicate_selected_cutters(
         created.append(dup)
 
     if not created:
-        return False, "ไม่พบกล่องตัดที่สามารถ Duplicate ได้", []
+        return False, "No box cutter found that can be duplicated", []
 
     save_session(scene, session)
     with profiler.action_scope("DUPLICATE_CUTTER", f"n={len(created)}"):
         rebuild_session(context, dirty_cutter_names={c.name for c in created})
     safe_select_objects(context, created, active=created[-1])
     if len(created) == 1:
-        msg = f"Duplicate กล่องตัด '{created[0].name}' แล้ว — ขยับตำแหน่งได้เลย"
+        msg = f"Duplicated cutter '{created[0].name}' — you can move it now"
     else:
-        msg = f"Duplicate กล่องตัด {len(created)} อันแล้ว — ขยับตำแหน่งได้เลย"
+        msg = f"Duplicated {len(created)} cutter(s) — you can move them now"
     return True, msg, created
 
 
@@ -2327,12 +2327,12 @@ def add_custom_mesh_cutters(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite", []
+        return False, "Apple Bite mode has not been started", []
 
     cols = session.get_collections()
     cutters_col = cols["cutters"]
     if cutters_col is None:
-        return False, "ไม่พบโฟลเดอร์ตัวตัด", []
+        return False, "Cutter folder not found", []
 
     settings = _get_settings(scene)
     rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
@@ -2365,12 +2365,12 @@ def add_custom_mesh_cutters(
         added.append(obj)
 
     if not added:
-        return False, "กรุณาเลือกโมเดลที่ปั้นเองก่อนกดเพิ่มเป็นตัวตัด", []
+        return False, "Please select the custom model(s) to add as cutters first", []
 
     save_session(scene, session)
     rebuild_session(context)
     safe_select_objects(context, added, active=added[-1])
-    return True, f"เพิ่มโมเดลตัดเอง {len(added)} ชิ้นแล้ว", added
+    return True, f"Added {len(added)} custom cutter(s)", added
 
 
 def rename_cutter(
@@ -2564,7 +2564,7 @@ def delete_cutter(context: bpy.types.Context, cutter_name: str) -> tuple[bool, s
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัดที่เปิดอยู่"
+        return False, "No open cut job"
 
     before = len(session.cutters)
     session.cutters = [c for c in session.cutters if c.name != cutter_name]
@@ -2576,11 +2576,11 @@ def delete_cutter(context: bpy.types.Context, cutter_name: str) -> tuple[bool, s
             bpy.data.meshes.remove(data)
 
     if len(session.cutters) == before and obj is None:
-        return False, f"ไม่พบตัวตัด '{cutter_name}'"
+        return False, f"Cutter '{cutter_name}' not found"
 
     save_session(scene, session)
     rebuild_session(context)
-    return True, f"ลบตัวตัด '{cutter_name}' แล้ว"
+    return True, f"Deleted cutter '{cutter_name}'"
 
 
 def select_cutter(context: bpy.types.Context, cutter_name: str) -> bool:
@@ -2607,16 +2607,16 @@ def move_cutter_layer(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัดที่เปิดอยู่"
+        return False, "No open cut job"
 
     idx = next((i for i, c in enumerate(session.cutters) if c.name == cutter_name), -1)
     if idx < 0:
-        return False, f"ไม่พบตัวตัด '{cutter_name}'"
+        return False, f"Cutter '{cutter_name}' not found"
 
     step = -1 if direction.upper() == "UP" else 1
     new_idx = idx + step
     if new_idx < 0 or new_idx >= len(session.cutters):
-        return False, "ตัวตัดอยู่ตำแหน่งสุดขอบแล้ว"
+        return False, "The cutter is already at the edge of the layer stack"
 
     session.cutters[idx], session.cutters[new_idx] = session.cutters[new_idx], session.cutters[idx]
     save_session(scene, session)
@@ -2627,7 +2627,7 @@ def move_cutter_layer(
     except Exception:
         pass
     rebuild_session(context)
-    return True, f"ย้าย '{cutter_name}' ไป Layer #{new_idx + 1} แล้ว"
+    return True, f"Moved '{cutter_name}' to Layer #{new_idx + 1}"
 
 
 def move_cutter_relative_to(
@@ -2640,21 +2640,21 @@ def move_cutter_relative_to(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัดที่เปิดอยู่"
+        return False, "No open cut job"
     if not source_name or not target_name or source_name == target_name:
-        return False, "กรุณาเลือกกล่องตัดเป้าหมายที่ต่างจากกล่องเดิม"
+        return False, "Please choose a target cutter that is different from the source"
 
     src_idx = next((i for i, c in enumerate(session.cutters) if c.name == source_name), -1)
     if src_idx < 0:
-        return False, f"ไม่พบตัวตัด '{source_name}'"
+        return False, f"Cutter '{source_name}' not found"
     if not any(c.name == target_name for c in session.cutters):
-        return False, f"ไม่พบตัวตัดเป้าหมาย '{target_name}'"
+        return False, f"Target cutter '{target_name}' not found"
 
     src_entry = session.cutters.pop(src_idx)
     tgt_idx = next((i for i, c in enumerate(session.cutters) if c.name == target_name), -1)
     if tgt_idx < 0:
         session.cutters.insert(src_idx, src_entry)
-        return False, f"ไม่พบตัวตัดเป้าหมาย '{target_name}'"
+        return False, f"Target cutter '{target_name}' not found"
 
     pos = str(position or "ABOVE").upper()
     insert_idx = tgt_idx if pos == "ABOVE" else (tgt_idx + 1)
@@ -2662,8 +2662,8 @@ def move_cutter_relative_to(
 
     save_session(scene, session)
     rebuild_session(context)
-    rel_word = "เหนือ" if pos == "ABOVE" else "ใต้"
-    return True, f"ย้าย '{source_name}' ไปอยู่{rel_word} '{target_name}' (Layer #{insert_idx + 1}) แล้ว"
+    rel_word = "above" if pos == "ABOVE" else "below"
+    return True, f"Moved '{source_name}' to {rel_word} '{target_name}' (Layer #{insert_idx + 1})"
 
 
 def reorder_cutter_layers(
@@ -2674,7 +2674,7 @@ def reorder_cutter_layers(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัดที่เปิดอยู่"
+        return False, "No open cut job"
 
     by_name = {c.name: c for c in session.cutters}
     new_order: list[CutterEntry] = []
@@ -2689,12 +2689,12 @@ def reorder_cutter_layers(
             new_order.append(entry)
 
     if [c.name for c in new_order] == [c.name for c in session.cutters]:
-        return True, "ลำดับ Layer เหมือนเดิม"
+        return True, "Layer order unchanged"
 
     session.cutters = new_order
     save_session(scene, session)
     rebuild_session(context)
-    return True, f"อัปเดตลำดับ Layer ({len(new_order)} ชั้น) แล้ว"
+    return True, f"Updated layer order ({len(new_order)} layer(s))"
 
 
 _HIGHPOLY_POSTPROCESS_THRESHOLD = 50_000
@@ -3150,7 +3150,7 @@ def apply_session(
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัด Apple Bite ที่เปิดอยู่", []
+        return False, "No open Apple Bite cut job", []
 
     # A re-cut invalidates any rebar generator whose tagged faces live on the
     # affected hosts.  Mark them stale only — the user must press Re-apply
@@ -3420,7 +3420,7 @@ def apply_session(
     safe_select_objects(context, baked_objects)
     apply_ms = (time.perf_counter() - t_apply_start) * 1000.0
     profiler.record_marker("APPLY_DONE", f"{len(baked_objects)} baked pieces", duration_ms=apply_ms)
-    return True, f"Apply เสร็จแล้ว: ได้ชิ้นส่วนทั้งหมด {len(baked_objects)} ชิ้น", baked_objects
+    return True, f"Apply finished: {len(baked_objects)} piece(s) total", baked_objects
 
 
 def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
@@ -3428,7 +3428,7 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return True, "ไม่มีงานตัดที่เปิดอยู่"
+        return True, "No open cut job"
 
     from . import gpu_preview
 
@@ -3463,7 +3463,7 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
         _s_reset.preview_display_mode = "ALL"
     rust_bridge.destroy_session(session.session_id)
     live_sync.reset_sync_cache(session.session_id)
-    return True, f"พักงานตัด '{session.session_id}' แล้ว (คลิกชิ้นงานเดิมเพื่อกลับมาทำต่อได้)"
+    return True, f"Paused cut job '{session.session_id}' (click the original piece to resume)"
 
 
 def _remove_object_and_orphan_mesh(obj: bpy.types.Object) -> None:
@@ -3565,7 +3565,7 @@ def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
     scene = context.scene
     session = load_session(scene)
     if session is None:
-        return False, "ไม่มีงานตัดที่เปิดอยู่"
+        return False, "No open cut job"
 
     cols = session.get_collections()
     final_col = cols.get("final")
@@ -3598,7 +3598,7 @@ def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
     live_sync.reset_sync_cache(session.session_id)
     context.view_layer.update()
     safe_select_objects(context, restored)
-    return True, f"ยกเลิกงานตัดและคืนต้นฉบับ {len(restored)} ชิ้นแล้ว"
+    return True, f"Cancelled the cut job and restored {len(restored)} original(s)"
 
 
 def undo_pass(
@@ -3887,7 +3887,7 @@ def reset_to_original(
     scene = context.scene
     root_ids, family_ids = collect_related_session_family(scene, session_id)
     if not family_ids:
-        return False, f"ไม่พบงานตัดที่เกี่ยวข้องกับ '{session_id}'", []
+        return False, f"No cut job related to '{session_id}' found", []
 
     all_sessions = load_all_stored_sessions(scene)
 
@@ -3927,6 +3927,6 @@ def reset_to_original(
     safe_select_objects(context, restored)
     return (
         True,
-        f"ลบงานตัดทั้งหมด ({len(family_ids)} รอบ) และคืนต้นฉบับ {len(restored)} ชิ้นแล้ว",
+        f"Deleted all cut jobs ({len(family_ids)} round(s)) and restored {len(restored)} original(s)",
         restored,
     )

@@ -658,7 +658,7 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
             if picked_layer is not None:
                 _cur_num, total_cutters = self._get_layer_info(context.scene)
                 if total_cutters < 2:
-                    self.report({"WARNING"}, "ต้องมีกล่องตัดอย่างน้อย 2 กล่องเพื่อสลับลำดับ Layer")
+                    self.report({"WARNING"}, "At least 2 box cutters are needed to swap layer order")
                     return {"RUNNING_MODAL"}
                 cname = self._cutter_name
                 self._cleanup(context)

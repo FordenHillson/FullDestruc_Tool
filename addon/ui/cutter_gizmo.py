@@ -712,7 +712,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
         items = self._iter_session_cutters(context)
         others = [e for _, e, _ in items if e.name != self.source_cutter]
         if not self.source_cutter or not others:
-            self.report({"WARNING"}, "ต้องมีกล่องตัดอย่างน้อย 2 กล่องเพื่อสลับลำดับ Layer")
+            self.report({"WARNING"}, "At least 2 box cutters are needed to swap layer order")
             return {"CANCELLED"}
 
         self._hovered_target = self._hit_test_target(context, event.mouse_region_x, event.mouse_region_y)

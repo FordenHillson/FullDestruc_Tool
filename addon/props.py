@@ -18,14 +18,14 @@ from .core import apple_bite, rebar_state
 from .core.session import DEFAULT_CUTTER_COLOR, normalize_rgba
 
 _BAR_SIZE_ITEMS = [
-    ("RB6", "RB6", "เส้นเหล็กหนา 6 มม."),
-    ("RB9", "RB9", "เส้นเหล็กหนา 9 มม."),
-    ("DB10", "DB10", "เส้นเหล็กหนา 10 มม."),
-    ("DB12", "DB12", "เส้นเหล็กหนา 12 มม. ค่าที่ใช้บ่อย"),
-    ("DB16", "DB16", "เส้นเหล็กหนา 16 มม."),
-    ("DB20", "DB20", "เส้นเหล็กหนา 20 มม."),
-    ("DB25", "DB25", "เส้นเหล็กหนา 25 มม."),
-    ("CUSTOM", "Custom", "พิมพ์ความหนาเองเป็นมิลลิเมตร — ค่าเริ่มต้น 40 มม. ตาม Red Panda"),
+    ("RB6", "RB6", "6 mm bar diameter"),
+    ("RB9", "RB9", "9 mm bar diameter"),
+    ("DB10", "DB10", "10 mm bar diameter"),
+    ("DB12", "DB12", "12 mm bar diameter — most common size"),
+    ("DB16", "DB16", "16 mm bar diameter"),
+    ("DB20", "DB20", "20 mm bar diameter"),
+    ("DB25", "DB25", "25 mm bar diameter"),
+    ("CUSTOM", "Custom", "Type your own diameter in millimetres — default 40 mm (same as Red Panda)"),
 ]
 
 # One friendly control replaces the three per-axis spacing fields for normal use.
@@ -36,11 +36,11 @@ DENSITY_SPACING_MM = {
     "SPARSE": 400.0,
 }
 _DENSITY_ITEMS = [
-    ("FINE", "Fine · 75 mm", "วางถี่ เหมาะกับผิวเล็ก ๆ"),
-    ("STANDARD", "Standard · 150 mm", "ระยะที่ใช้ได้ทั่วไป"),
-    ("COARSE", "Coarse · 250 mm", "วางห่าง เหล็กจะดูโปร่ง"),
-    ("SPARSE", "Sparse · 400 mm", "วางห่างมาก ได้แท่งน้อย"),
-    ("CUSTOM", "Custom", "กำหนดระยะเองในส่วนขั้นสูง"),
+    ("FINE", "Fine · 75 mm", "Dense spacing — good for small surfaces"),
+    ("STANDARD", "Standard · 150 mm", "General-purpose spacing"),
+    ("COARSE", "Coarse · 250 mm", "Wide spacing — bars look sparse"),
+    ("SPARSE", "Sparse · 400 mm", "Very wide spacing — few bars"),
+    ("CUSTOM", "Custom", "Set your own spacing in the Advanced section"),
 ]
 _LOADING_DENSITY = False
 _SYNCING_ACTIVE_COLOR = False
@@ -570,12 +570,15 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
     # Zen UV-style tool rail: which tool's detail is shown on the right.
     ui_active_tool: EnumProperty(
         name="Active Tool",
-        description="เลือกเครื่องมือที่แสดงรายละเอียดด้านขวา — เช่น Apple Bite สำหรับตัดผิว หรือ Rebar สำหรับใส่เหล็ก",
+        description="Tool whose detail is shown on the right — e.g. Apple Bite for cutting surfaces, Rebar for embedding bars",
         items=[
-            ("APPLE_BITE", "Apple Bite", "ตัดผิวและแบ่งโซน", "MOD_BOOLEAN", 0),
-            ("REBAR", "Rebar", "ใส่เหล็กโผล่จากผิวคอนกรีต", "MOD_CURVE", 1),
-            ("CLEANUP", "Cleanup", "จัดการวัสดุและเก็บงาน", "BRUSH_DATA", 2),
-            ("BATCH", "Batch", "งานหลายชิ้น (ยังไม่เปิด)", "MOD_ARRAY", 3),
+            ("APPLE_BITE", "Apple Bite", "Cut surfaces and assign zones", "MOD_BOOLEAN", 0),
+            ("REBAR", "Rebar", "Embed rebars protruding from concrete surfaces", "MOD_CURVE", 1),
+            ("CLEANUP", "Cleanup", "Manage materials and finish the asset", "BRUSH_DATA", 2),
+            ("BATCH", "Batch", "Run multiple pipeline steps in one pass", "MOD_ARRAY", 3),
+            ("NAMING", "Naming", "Set ID/VIS names, validate names, merge pieces and filter visibility", "SORTALPHA", 4),
+            ("BRICK", "Brick", "Generate bricks with Bricks_Node", "MOD_BUILD", 5),
+            ("FRACTURE", "Fracture", "Break into pieces with Cell Fracture + Roughness", "MOD_EXPLODE", 6),
         ],
         default="APPLE_BITE",
     )
@@ -611,7 +614,7 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
     # Scrollable Cutter Layers UIList state (collapsed by default for minimal single-screen N-Panel)
     ui_show_cutter_layers: BoolProperty(
         name="Cutter Layers",
-        description="เปิดหรือยุบรายการ Cutter Layers",
+        description="Show or collapse the Cutter Layers list",
         default=False,
     )
     ui_show_cut_history: BoolProperty(
@@ -621,13 +624,13 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
     )
     show_viewport_dock: BoolProperty(
         name="Viewport Action Dock",
-        description="แสดงแถบเครื่องมือลอยแบบมินิมอลที่ขอบล่างหน้าต่าง 3D Viewport ระหว่างทำงาน",
+        description="Show a minimal floating toolbar along the bottom edge of the 3D Viewport while working",
         default=True,
     )
     cutter_layer_items: CollectionProperty(type=FDT_CutterLayerItem)
     cutter_layer_index: IntProperty(
         name="Active Cutter Layer",
-        description="รายการ Cutter Layer ที่เลือกอยู่",
+        description="Currently selected Cutter Layer row",
         default=0,
         update=_on_cutter_layer_index_changed,
     )
@@ -644,33 +647,33 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     ``ops.rebar_ops.settings_to_params()``.
 
     Every ``description`` below is written for a person, not a programmer:
-    everyday words, one short sentence, then a concrete "เช่น ..." example.
+    everyday words, one short sentence, then a concrete example.
     """
 
     # --- Section headers (these only open/close parts of the panel) ---
     ui_show_rebar: BoolProperty(
         name="Concrete Rebars",
-        description="เปิดหรือยุบแผงใส่เหล็กทั้งหมด",
+        description="Show or collapse the entire Rebar panel",
         default=False,
     )
     ui_show_basics: BoolProperty(
-        name="พื้นฐาน",
-        description="ส่วนที่ต้องตั้งก่อนเสมอ ผิวที่จะใส่เหล็ก ความหนา และระยะห่าง",
+        name="Basics",
+        description="Always set these first: the surface to rebar, bar thickness and spacing",
         default=True,
     )
     ui_show_look: BoolProperty(
-        name="ลุคเหล็ก",
-        description="ส่วนปรับลักษณะเหล็ก เช่น ความโค้ง ความยาว และการโผล่",
+        name="Bar Look",
+        description="Shape of the bars — bending, length and how far they protrude",
         default=True,
     )
     ui_show_advanced: BoolProperty(
-        name="ขั้นสูง",
-        description="ค่าละเอียดสำหรับคนที่อยากคุมเอง ไม่ต้องเปิดก็ได้",
+        name="Advanced",
+        description="Fine-grained values for people who want full control — optional",
         default=False,
     )
     ui_show_system: BoolProperty(
-        name="ระบบและรายการชุด",
-        description="ผิวของเส้นเหล็ก จำนวนสูงสุด และรายการชุดที่เคยสร้าง",
+        name="System & Saved Sets",
+        description="Rebar material, maximum bar count and previously created sets",
         default=False,
     )
 
@@ -678,8 +681,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     target_material: PointerProperty(
         name="Target Mat",
         description=(
-            "ผิวแบบไหนที่อยากให้เหล็กโผล่ — ระบบจะเลือกเฉพาะแผ่นที่ใช้วัสดุนี้ "
-            "ถ้าไม่ได้เลือกแผ่นไว้ก็จะใช้ทุกแผ่นของวัสดุนี้"
+            "Which surface the rebars should stick out of — only faces using this material are targeted. "
+            "If no faces are selected, every face of this material is used"
         ),
         type=bpy.types.Material,
         update=_on_rebar_setting_changed,
@@ -687,8 +690,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     rebar_label: StringProperty(
         name="Label",
         description=(
-            "ชื่อเรียกชุดนี้ในหน้าตัดรายการ ตั้งเป็น ID-A_VIS-!B#A ก็ได้ "
-            "เปลี่ยนชื่อไม่ทำให้เหล็กหาย เพราะระบบจำด้วยรหัสประจำชุด"
+            "Display name of this set in the saved-sets list, e.g. ID-A_VIS-!B#A. "
+            "Renaming it does not lose the rebars — the set is tracked by its own ID"
         ),
         default="",
         maxlen=120,
@@ -696,9 +699,9 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     density_preset: EnumProperty(
         name="Density",
         description=(
-            "บอกว่าจะวางเหล็กถี่หรือห่างบนผิว เป็นมิลลิเมตร — "
-            "ลองเทียบตะปูที่ตอกห่าง 40 ซม. กับห่าง 7.5 ซม. "
-            "อันหลังจะได้ตะปูมากกว่าประมาณสี่เท่า"
+            "How densely the bars are placed on the surface, in millimetres — "
+            "compare nails driven 40 cm apart vs 7.5 cm apart: "
+            "the latter gives roughly four times as many nails"
         ),
         items=_DENSITY_ITEMS,
         default="SPARSE",
@@ -706,7 +709,7 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     bar_size: EnumProperty(
         name="Bar",
-        description="ขนาดเส้นเหล็กที่ใช้บ่อย — ตัวเลือกนี้จะเปลี่ยนความหนาให้โดยอัตโนมัติ ค่าตั้งต้น 40 มม. ตาม Red Panda",
+        description="Common bar diameters — this selection updates the diameter automatically. Default 40 mm (same as Red Panda)",
         items=_BAR_SIZE_ITEMS,
         default="CUSTOM",
         update=_on_rebar_bar_size_changed,
@@ -716,8 +719,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     sink_depth: FloatProperty(
         name="Sink (mm)",
         description=(
-            "ตอกลงไปในผิวก่อนปล่อยให้โผล่กี่มิลลิเมตร — "
-            "50 คือจม 5 ซม.; 0 คือเริ่มที่ผิวเลย"
+            "How far the bar sinks into the surface before protruding, in millimetres — "
+            "50 means 5 cm embedded; 0 starts right at the surface"
         ),
         default=50.0,
         min=0.0,
@@ -726,8 +729,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     min_length: FloatProperty(
         name="Min (mm)",
         description=(
-            "ความยาวสั้นสุดของเหล็กแต่ละแท่งเป็นมิลลิเมตร ระบบจะสุ่มให้ไม่เท่ากัน — "
-            "100 คือสั้นสุด 10 ซม."
+            "Shortest bar length in millimetres; the system randomizes within the range — "
+            "100 means no shorter than 10 cm"
         ),
         default=100.0,
         min=0.0,
@@ -736,8 +739,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     max_length: FloatProperty(
         name="Max (mm)",
         description=(
-            "ความยาวยาวสุดของเหล็กแต่ละแท่งเป็นมิลลิเมตร ระบบจะสุ่มให้ไม่เท่ากัน — "
-            "500 คือยาวสุด 50 ซม."
+            "Longest bar length in millimetres; the system randomizes within the range — "
+            "500 means no longer than 50 cm"
         ),
         default=500.0,
         min=0.0,
@@ -746,7 +749,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     bending_strength: FloatProperty(
         name="Bend (mm)",
         description=(
-            "ดัดเหล็กไปข้าง ๆ กี่มิลลิลิเมตร — 0 คือตรง; 30 คือปลายงอนนอย ๆ เหมือนเหล็กท่ีถูกเศษคอนกรีตทาบคา่ยังกำหนดเงื่่่อนขั่่นการบิด: ยิ่่งดัดมาก ปลายยิ่่งบิดขั่่นเกลียว"
+            "How far the bar bends sideways, in millimetres — 0 is straight; 30 gives a slight curve, "
+            "like a bar bent by concrete debris. The more it bends, the more the tip twists"
         ),
         default=30.0,
         min=0.0,
@@ -755,7 +759,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     bend_scale_mm: FloatProperty(
         name="Bend Scale (mm)",
         description=(
-            "ระยะระหว่่างจังหวะดัดย่อย — ยิ่งเล็กลายแกว่่งถี่ ยิ่งใหญ่โค้งสะอาด เชิงเดียว 400 คือโค้งเรียบพอดีสำหรับเหล็กยาว 10–50 ซม."
+            "Distance between small bend waves — smaller means a tighter wobble, larger means one clean curve. "
+            "400 is a smooth curve for bars 10-50 cm long"
         ),
         default=400.0,
         min=50.0,
@@ -765,8 +770,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     random_seed: IntProperty(
         name="Seed",
         description=(
-            "เลขเริ่มของการสุ่ม — ใช้เลขเดิมได้ลายเดิม "
-            "เปลี่ยนเลขได้ลายใหม่โดยอย่างอื่นไม่เปลี่ยน"
+            "Random seed — the same number gives the same pattern; "
+            "change it for a new pattern with everything else identical"
         ),
         default=0,
         update=_on_rebar_setting_changed,
@@ -776,9 +781,9 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     enable_debris: BoolProperty(
         name="Concrete Debris",
         description=(
-            "ให้มีก้อนคอนกรีตเล็ก ๆ ติดอยู่กับเหล็กที่โผล่มา — "
-            "เปิดคือเห็นเศษแตก ๆ ติดแท่งเหล็ก เช่น เศษคอนกรีตหลุดติดปลายเหล็ก; "
-            "ปิดแล้วเหล็กเปล่า"
+            "Attach small concrete chunks to the protruding rebars — "
+            "on: broken fragments stick to the bars (e.g. concrete clinging to the bar tips); "
+            "off: bare bars"
         ),
         default=False,
         update=_on_rebar_setting_changed,
@@ -786,8 +791,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     debris_density: FloatProperty(
         name="Debris Amount",
         description=(
-            "ความหนาแน่นของก้อนเศษตามแท่งเหล็ก — "
-            "0.5 คือพอดีแบบ Red Panda; 1 คือเยอะสุด เช่น เหล็ก 1 เมตรจะมีเศษราว 15 ก้อน"
+            "Density of debris chunks along the bars — "
+            "0.5 is the balanced Red Panda default; 1 is maximum (about 15 chunks per metre of bar)"
         ),
         default=0.5,
         min=0.0,
@@ -797,8 +802,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     debris_min_size: FloatProperty(
         name="Debris Min (mm)",
         description=(
-            "ขนาดก้อนเศษที่เล็กสุดเป็นมิลลิเมตร — "
-            "5 คือเม็ดเล็ก ๆ; 20 คือก้อนใหญ่ขึ้นเห็นชัด"
+            "Smallest debris chunk size in millimetres — "
+            "5 gives tiny specks; 20 gives visibly larger chunks"
         ),
         default=5.0,
         min=0.1,
@@ -808,8 +813,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     debris_max_size: FloatProperty(
         name="Debris Max (mm)",
         description=(
-            "ขนาดก้อนเศษที่ใหญ่สุดเป็นมิลลิเมตร — "
-            "40 คือก้อนเศษราว 4 ซม. ที่ติดปลายเหล็กได้"
+            "Largest debris chunk size in millimetres — "
+            "40 gives chunks around 4 cm that can cling to bar tips"
         ),
         default=40.0,
         min=0.1,
@@ -819,8 +824,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     debris_irregularity: FloatProperty(
         name="Debris Rough",
         description=(
-            "ความขรุขระของก้อนเศษ — "
-            "0 คือก้อนเรียบ; 1 คือแตกเป็นเหลี่ยมไม่เป็นรูป"
+            "Roughness of the debris chunks — "
+            "0 is smooth chunks; 1 is angular, fractured, irregular shapes"
         ),
         default=0.4,
         min=0.0,
@@ -830,8 +835,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     debris_concentration: FloatProperty(
         name="Debris Cluster",
         description=(
-            "ให้ก้อนเศษอยู่ใกล้ปากรอยแตกมากแค่ไหน — "
-            "0 คือกระจายตามแท่งเหล็ก; 1 คือมารวมกันตรงผิวคอนกรีต"
+            "How close the debris sits to the crack opening — "
+            "0 is spread along the whole bar; 1 is bunched at the concrete surface"
         ),
         default=0.7,
         min=0.0,
@@ -843,9 +848,9 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     diameter_mm: FloatProperty(
         name="Diameter (mm)",
         description=(
-            "ความหนาของเส้นเหล็กเป็นมิลลิเมตร — "
-            "ค่าเริ่มต้น 40 มม. เท่ากับเหล็กใน Red Panda; "
-            "เส้นหนา 12 มม. จะดูเล็กลง ไม่ต้องสนใจชื่อย่อข้างช่อง"
+            "Bar diameter in millimetres — "
+            "default 40 mm, the same bar as Red Panda; "
+            "a 12 mm bar looks slimmer. Ignore the abbreviation next to the field"
         ),
         default=40.0,
         min=0.1,
@@ -854,46 +859,46 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     align_x: BoolProperty(
         name="Align X",
-        description="ให้ระบบลองเสียบเหล็กตามด้านนี้ไหม — ผิวราบใช้สองด้านพอ ถ้าเป็นก้อนหนาให้เปิดทั้งสามด้าน",
+        description="Try planting bars along this axis — flat surfaces need two axes; enable all three for thick blocks",
         default=True,
         update=_on_rebar_setting_changed,
     )
     align_y: BoolProperty(
         name="Align Y",
-        description="ให้ระบบลองเสียบเหล็กตามด้านนี้ไหม — ผิวราบใช้สองด้านพอ ถ้าเป็นก้อนหนาให้เปิดทั้งสามด้าน",
+        description="Try planting bars along this axis — flat surfaces need two axes; enable all three for thick blocks",
         default=True,
         update=_on_rebar_setting_changed,
     )
     align_z: BoolProperty(
         name="Align Z",
-        description="ให้ระบบลองเสียบเหล็กตามด้านนี้ไหม — ผิวราบใช้สองด้านพอ ถ้าเป็นก้อนหนาให้เปิดทั้งสามด้าน",
+        description="Try planting bars along this axis — flat surfaces need two axes; enable all three for thick blocks",
         default=True,
         update=_on_rebar_setting_changed,
     )
     spacing_x: FloatProperty(
         name="Spacing X (mm)",
-        description="ระยะห่างตามด้านนี้เป็นมิลลิเมตร — ถ้าปรับเอง ตัวเลือกระยะห่างด้านบนจะกลายเป็นกำหนดเอง",
+        description="Spacing along this axis in millimetres — editing manually switches the Density dropdown above to Custom",
         default=400.0,
         min=1.0,
         update=_on_rebar_spacing_changed,
     )
     spacing_y: FloatProperty(
         name="Spacing Y (mm)",
-        description="ระยะห่างตามด้านนี้เป็นมิลลิเมตร — ถ้าปรับเอง ตัวเลือกระยะห่างด้านบนจะกลายเป็นกำหนดเอง",
+        description="Spacing along this axis in millimetres — editing manually switches the Density dropdown above to Custom",
         default=400.0,
         min=1.0,
         update=_on_rebar_spacing_changed,
     )
     spacing_z: FloatProperty(
         name="Spacing Z (mm)",
-        description="ระยะห่างตามด้านนี้เป็นมิลลิเมตร — ถ้าปรับเอง ตัวเลือกระยะห่างด้านบนจะกลายเป็นกำหนดเอง",
+        description="Spacing along this axis in millimetres — editing manually switches the Density dropdown above to Custom",
         default=400.0,
         min=1.0,
         update=_on_rebar_spacing_changed,
     )
     grid_offset: FloatVectorProperty(
         name="Offset (mm)",
-        description="เลื่อนตำแหน่งเริ่มของเหล็กทั้งชุดเป็นมิลลิเมตร — ใช้ตอนเหล็กไปทับรอยต่อหรือขอบที่ไม่อยากให้ทับ",
+        description="Shift the whole bar grid by this many millimetres — use when bars land on a seam or edge you want to avoid",
         subtype="TRANSLATION",
         size=3,
         default=(0.0, 0.0, 0.0),
@@ -902,8 +907,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     angle_threshold: FloatProperty(
         name="Angle",
         description=(
-            "ถ้าระบบลองเสียบแล้วเฉียดผิวเกินไปจะไม่ทำ — "
-            "0.5 ใช้ได้ทั่วไป; 0.8 เข้มงวดขึ้น เหล็กจะดันออกมาตรง ๆ แทน"
+            "Reject bars that graze the surface at too shallow an angle — "
+            "0.5 works for most cases; 0.8 is stricter, bars push out more straight"
         ),
         default=0.5,
         min=0.0,
@@ -912,7 +917,7 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     normal_bias: FloatProperty(
         name="Normal",
-        description="น้ำหนักตอนดัดให้ไปตามทิศที่ผิวหัน — 0 คือไม่มีผล; 1 คือพอเหมาะ",
+        description="Weight for bending bars along the surface normal direction — 0 has no effect; 1 is a good balance",
         default=0.5,
         min=0.0,
         max=10.0,
@@ -920,7 +925,7 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     gravity_bias: FloatProperty(
         name="Gravity",
-        description="น้ำหนักตอนดัดให้ปลายเหล็กตกลงด้านล่าง — 0 คือไม่มีผล; 1 คือพอเหมาะ",
+        description="Weight for drooping bar tips downward — 0 has no effect; 1 is a good balance",
         default=0.5,
         min=0.0,
         max=10.0,
@@ -928,7 +933,7 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     avoidance_strength: FloatProperty(
         name="Avoid",
-        description="น้ำหนักตอนดัดให้หลบของข้าง ๆ — 0 คือไม่มีผล; 1 คือพอเหมาะ; 2 คือหลบแรงมาก",
+        description="Weight for steering bars away from nearby geometry — 0 has no effect; 1 is balanced; 2 avoids strongly",
         default=0.5,
         min=0.0,
         max=2.0,
@@ -937,8 +942,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     smooth_radius: FloatProperty(
         name="Smooth (mm)",
         description=(
-            "เอาผิวรอบ ๆ มาร่วมตัดสินใจทิศทางเป็นมิลลิเมตร — "
-            "300 คือใช้บริเวณราว 30 ซม. ช่วยไม่ให้เหล็กกระโดดตามรอยร้าวเล็ก ๆ"
+            "How much surrounding surface to sample when deciding bar direction, in millimetres — "
+            "300 uses an area of about 30 cm so bars don't jump around following tiny cracks"
         ),
         default=300.0,
         min=1.0,
@@ -947,7 +952,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     subdivisions: IntProperty(
         name="Smooth Steps",
         description=(
-            "ความเนียนตอนดัดเหล็ก — 6 เนียนพอดีสำหรับโค้งดัด; ยิ่งสูงยิ่งเนียนแต่ช้าขึ้่น อันนี้ไม่ใช่จำนวนแท่งนะ"
+            "Smoothness of the bar bending — 6 is just right for bent curves; higher is smoother but slower. "
+            "This is not the bar count"
         ),
         default=6,
         min=1,
@@ -958,15 +964,15 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     # --- System ---
     rebar_material: PointerProperty(
         name="Rebar Mat",
-        description="สีหรือผิวของเส้นเหล็กที่จะโผล่มา — ปกติระบบหาให้เองจากไฟล์ที่แนบมากับตัวโปรแกรม",
+        description="Color or surface of the protruding bars — normally found automatically from the bundled file",
         type=bpy.types.Material,
         update=_on_rebar_setting_changed,
     )
     debris_material: PointerProperty(
         name="Debris Mat",
         description=(
-            "สีหรือผิวของก้อนเศษคอนกรีต — "
-            "เช่น ถ้าไม่เลือก ระบบจะใช้ Target Material เดิมกับก้อนเศษ"
+            "Color or surface of the concrete debris chunks — "
+            "if not set, the chunks reuse the Target Material"
         ),
         type=bpy.types.Material,
         update=_on_rebar_setting_changed,
@@ -974,8 +980,8 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     max_bars: IntProperty(
         name="Max Bars",
         description=(
-            "กันไม่ให้เหล็กเพียบจนเครื่องช้า — ตั้ง 5,000 ระบบก็จะทำไม่เกิน 5,000 แท่ง "
-            "และจะบอกว่าเต็มตามที่ตั้ง"
+            "Prevents too many bars from slowing the machine down — set to 5,000 and the system "
+            "will build at most 5,000 bars and report that the limit was reached"
         ),
         default=5000,
         min=1,
@@ -984,7 +990,7 @@ class FDT_RebarSettings(bpy.types.PropertyGroup):
     )
     fast_drag: BoolProperty(
         name="Fast Drag",
-        description="ตอนลากแถบเลื่อน ให้เห็นเส้นสีฟ้าอย่างเดียวไปก่อน แล้วค่อยทำเหล็กจริงตอนหยุดลาก",
+        description="While dragging sliders show only the blue guide lines; build the real rebars when you stop dragging",
         default=True,
         update=_on_rebar_setting_changed,
     )
