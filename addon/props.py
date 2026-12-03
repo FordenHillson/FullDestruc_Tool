@@ -579,6 +579,7 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
             ("NAMING", "Naming", "Set ID/VIS names, validate names, merge pieces and filter visibility", "SORTALPHA", 4),
             ("BRICK", "Brick", "Generate bricks with Bricks_Node", "MOD_BUILD", 5),
             ("FRACTURE", "Fracture", "Break into pieces with Cell Fracture + Roughness", "MOD_EXPLODE", 6),
+            ("DAMAGE", "Damage", "Add game-ready concrete edge chipping, corner breaks, spalling and cracks", "MOD_DECIM", 7),
         ],
         default="APPLE_BITE",
     )

@@ -178,6 +178,30 @@ def draw_tool_batch() -> Image.Image:
     return img
 
 
+def draw_tool_damage() -> Image.Image:
+    img, d = _new_canvas()
+    # Concrete block silhouette with jagged amber chipped corner & crack line
+    block = [
+        (36, 44),
+        (134, 44),
+        (146, 74),
+        (178, 80),
+        (182, 112),
+        (216, 126),
+        (216, 212),
+        (36, 212),
+    ]
+    d.polygon(block, fill=SLATE)
+    # Amber fracture face along the chipped corner notch
+    chip_rim = [(134, 44), (146, 74), (178, 80), (182, 112), (216, 126)]
+    _line_round(d, chip_rim, fill=AMBER, width=18)
+    # Detached concrete chip fragment floating off top-right
+    d.polygon([(176, 36), (222, 46), (216, 90), (188, 72)], fill=AMBER_LIGHT)
+    # Crisp dark crack propagating inward from the chip
+    _line_round(d, [(150, 92), (120, 130), (132, 158), (94, 186)], fill=DARK_INK, width=12)
+    return img
+
+
 def draw_add_box() -> Image.Image:
     img, d = _new_canvas()
     # Clean outlined cube
@@ -392,6 +416,7 @@ GENERATORS = {
     "tool_rebar": draw_tool_rebar,
     "tool_cleanup": draw_tool_cleanup,
     "tool_batch": draw_tool_batch,
+    "tool_damage": draw_tool_damage,
     "add_box": draw_add_box,
     "use_mesh": draw_use_mesh,
     "draw_pen": draw_draw_pen,

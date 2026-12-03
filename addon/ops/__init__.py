@@ -1,6 +1,6 @@
 """Operator registration for FullDestruc_Tool."""
 
-from . import apple_bite_ops, batch_ops, brick_ops, fracture_ops, material_picker, rebar_ops, tools_ops
+from . import apple_bite_ops, batch_ops, brick_ops, damage_ops, fracture_ops, material_picker, rebar_ops, tools_ops
 
 
 def register():
@@ -11,9 +11,11 @@ def register():
     batch_ops.register()
     brick_ops.register()
     fracture_ops.register()
+    damage_ops.register()
 
 
 def unregister():
+    damage_ops.unregister()
     fracture_ops.unregister()
     brick_ops.unregister()
     batch_ops.unregister()

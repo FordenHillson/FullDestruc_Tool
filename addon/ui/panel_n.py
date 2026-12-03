@@ -9,6 +9,7 @@ from ..core.session import load_session_readonly, normalize_rgba
 from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
+from .panel_damage import draw_damage as draw_damage_section
 from .panel_rebar import draw as draw_rebar_section
 from .panel_fracture import draw_fracture as draw_fracture_section
 from .panel_tools import draw_batch as draw_batch_section
@@ -21,6 +22,7 @@ from .panel_tools import draw_naming as draw_naming_section
 _TOOL_TABS: tuple[tuple[str, str, str], ...] = (
     ("APPLE_BITE", "tool_apple_bite", "MOD_BOOLEAN"),
     ("FRACTURE", "", "MOD_EXPLODE"),
+    ("DAMAGE", "tool_damage", "MOD_DECIM"),
     ("BRICK", "", "MOD_BUILD"),
     ("REBAR", "tool_rebar", "MOD_CURVE"),
     ("NAMING", "rename_pen", "SORTALPHA"),
@@ -287,6 +289,7 @@ class FDT_OT_set_active_tool(bpy.types.Operator):
         items=[
             ("APPLE_BITE", "Apple Bite", "Cut & Zones"),
             ("FRACTURE", "Fracture", "Cell Fracture + Roughness + Physics"),
+            ("DAMAGE", "Damage", "Game-Ready Concrete Damage"),
             ("BRICK", "Brick", "Brick Generator"),
             ("REBAR", "Rebar", "Concrete Rebars"),
             ("NAMING", "Naming", "Set Name ID / Validate Name / Merge / Type View"),
@@ -494,6 +497,11 @@ class FDT_PT_main_panel(bpy.types.Panel):
             hdr = detail.row(align=True)
             hdr.label(text="Fracture", icon="MOD_EXPLODE")
             draw_fracture_section(detail, context)
+
+        elif active == "DAMAGE":
+            hdr = detail.row(align=True)
+            hdr.label(text="Concrete Damage", **icons.icon_kw("tool_damage", "MOD_DECIM"))
+            draw_damage_section(detail, context)
 
         elif active == "BRICK":
             hdr = detail.row(align=True)

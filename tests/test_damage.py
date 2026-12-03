@@ -1,0 +1,408 @@
+"""Automated Blender 5.2 headless test suite for the Concrete Damage Tool."""
+
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+
+import bmesh
+import bpy
+from mathutils import Vector
+
+import FullDestruc_Tool as fdt
+from FullDestruc_Tool.core import damage_concrete as dc
+from FullDestruc_Tool.core import damage_state as ds
+from FullDestruc_Tool.core import zone_shield
+from FullDestruc_Tool.ui import icons, panel_damage
+
+
+def _reset_scene() -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if not hasattr(bpy.context.scene, "fdt_settings") or not hasattr(bpy.context.scene, "fdt_damage"):
+        fdt.register()
+
+
+def _make_concrete_block(
+    name: str,
+    size: tuple[float, float, float] = (1.0, 0.4, 2.0),
+    location: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    outer_mat: bpy.types.Material | None = None,
+) -> bpy.types.Object:
+    """Create a UV-mapped concrete box mesh (`UVMap0`) with applied dimensions."""
+    mesh = bpy.data.meshes.new(f"{name}_Mesh")
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        v.co.x *= size[0]
+        v.co.y *= size[1]
+        v.co.z *= size[2]
+    uv_layer = bm.loops.layers.uv.new("UVMap0")
+    for f in bm.faces:
+        for lp in f.loops:
+            # Distinct outer UV coordinates in [0.1 .. 0.9]
+            lp[uv_layer].uv = (
+                0.5 + lp.vert.co.x * 0.25 + lp.vert.co.z * 0.1,
+                0.5 + lp.vert.co.y * 0.25 + lp.vert.co.z * 0.15,
+            )
+    bm.to_mesh(mesh)
+    bm.free()
+    if outer_mat is not None:
+        mesh.materials.append(outer_mat)
+
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = Vector(location)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def _select_only(objs: list[bpy.types.Object]) -> None:
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in objs:
+        o.select_set(True)
+    if objs:
+        bpy.context.view_layer.objects.active = objs[0]
+
+
+def _assert_manifold_closed(bm: bmesh.BMesh, label: str) -> None:
+    assert len(bm.verts) >= 4 and len(bm.faces) >= 4, f"{label}: empty BMesh"
+    for e in bm.edges:
+        assert len(e.link_faces) == 2, f"{label}: non-manifold/open edge with {len(e.link_faces)} faces"
+
+
+def test_d01_edge_and_corner_cutters_manifold_and_deterministic() -> None:
+    _reset_scene()
+    block = _make_concrete_block("Block_D01", size=(1.0, 0.5, 1.8))
+    params = ds.normalize_params(
+        {
+            "enable_edge_chip": True,
+            "edge_coverage": 0.75,
+            "edge_depth": 0.04,
+            "enable_corner_break": True,
+            "corner_chance": 1.0,
+            "corner_depth": 0.07,
+            "enable_spalling": False,
+            "enable_cracks": False,
+        }
+    )
+
+    c_a, excl_a = dc.generate_corner_cutters(block.data, params, seed=42)
+    c_b, excl_b = dc.generate_corner_cutters(block.data, params, seed=42)
+    assert len(c_a) == 8, f"Expected 8 cube corners, got {len(c_a)}"
+    assert len(c_a) == len(c_b) and excl_a == excl_b
+    assert all(
+        (va - vb).length < 1e-6 for ia, ib in zip(c_a, c_b) for va, vb in zip(ia.verts, ib.verts)
+    ), "Corner cutters must be deterministic for fixed seed"
+
+    e_a = dc.generate_edge_chip_cutters(block.data, params, seed=42, corner_exclusions=excl_a)
+    assert len(e_a) > 0, "Expected edge chip cutters"
+
+    batches = dc.pack_islands_non_overlapping(c_a + e_a)
+    assert len(batches) >= 1
+    try:
+        for idx, bm in enumerate(batches):
+            _assert_manifold_closed(bm, f"Batch_{idx}")
+    finally:
+        for bm in batches:
+            bm.free()
+
+
+def test_d02_spall_and_crack_cutters_polycount_bounded() -> None:
+    _reset_scene()
+    wall = _make_concrete_block("Wall_D02", size=(3.0, 0.3, 2.5))
+
+    counts = {}
+    for detail in ("LOW", "MEDIUM", "HIGH"):
+        params = ds.normalize_params(
+            {
+                "detail_level": detail,
+                "enable_edge_chip": False,
+                "enable_corner_break": False,
+                "enable_spalling": True,
+                "spall_density": 0.8,
+                "spall_radius": 0.12,
+                "spall_depth": 0.025,
+                "enable_cracks": True,
+                "crack_count": 20,
+                "crack_length": 0.5,
+                "crack_width": 0.015,
+                "crack_depth": 0.015,
+            }
+        )
+        spalls = dc.generate_spall_cutters(wall.data, params, seed=7)
+        cracks = dc.generate_crack_cutters(wall.data, params, seed=7)
+        assert len(spalls) > 0 and len(cracks) > 0
+        assert len(cracks) <= int(dc.DETAIL_CONFIG[detail]["max_cracks"])
+        batches = dc.pack_islands_non_overlapping(spalls + cracks)
+        total_faces = sum(len(bm.faces) for bm in batches)
+        try:
+            for bm in batches:
+                _assert_manifold_closed(bm, f"{detail}_spall_crack")
+        finally:
+            for bm in batches:
+                bm.free()
+        counts[detail] = total_faces
+
+    assert counts["LOW"] < counts["HIGH"], f"Expected LOW ({counts['LOW']}) < HIGH ({counts['HIGH']})"
+
+
+def test_d03_add_damage_preserves_outer_uvs_and_tags_inner_faces() -> None:
+    for solver in ("RUST", "EXACT"):
+        _reset_scene()
+        mat_outer = bpy.data.materials.new("Concrete_Outer")
+        mat_inner = bpy.data.materials.new("Concrete_Inner")
+        block = _make_concrete_block("Pillar_D03", size=(0.8, 0.8, 2.0), location=(1.2, -0.5, 0.0), outer_mat=mat_outer)
+        _select_only([block])
+
+        dmg = bpy.context.scene.fdt_damage
+        dmg.solver = solver
+        dmg.inner_material = mat_inner
+        dmg.enable_edge_chip = True
+        dmg.edge_coverage = 0.85
+        dmg.enable_corner_break = True
+        dmg.corner_chance = 0.85
+        dmg.enable_spalling = True
+        dmg.spall_density = 0.4
+
+        res = bpy.ops.fdt.damage_add()
+        assert res == {"FINISHED"}
+        assert len(block.data.polygons) > 12, f"{solver}: expected chipped geometry > 12 faces"
+
+        # Bake with is_live=False + Game-Ready finalize so inner materials & UVs are finalized
+        res_b = bpy.ops.fdt.damage_bake()
+        assert res_b == {"FINISHED"}
+
+        mats = [m for m in block.data.materials if m is not None]
+        assert mat_outer in mats and mat_inner in mats, f"{solver}: missing outer/inner mats: {mats}"
+
+        # Verify outer faces retain outer material and undamaged UVs are finite & distinct from inner box projection
+        outer_idx = mats.index(mat_outer)
+        inner_idx = mats.index(mat_inner)
+        outer_faces = [p for p in block.data.polygons if p.material_index == outer_idx]
+        inner_faces = [p for p in block.data.polygons if p.material_index == inner_idx]
+        assert len(outer_faces) > 0 and len(inner_faces) > 0, f"{solver}: outer={len(outer_faces)}, inner={len(inner_faces)}"
+
+        uv = block.data.uv_layers.get("UVMap0")
+        assert uv is not None, f"{solver}: missing UVMap0"
+        outer_uvs = [tuple(round(x, 4) for x in uv.data[li].uv) for p in outer_faces for li in p.loop_indices]
+        assert any(0.1 < u < 0.9 and 0.1 < v < 0.9 for u, v in outer_uvs), f"{solver}: outer UVs lost!"
+
+
+def test_d04_multi_object_auto_varied_seed_and_revert() -> None:
+    _reset_scene()
+    b1 = _make_concrete_block("Col_A", size=(0.6, 0.6, 1.5), location=(0.0, 0.0, 0.0))
+    b2 = _make_concrete_block("Col_B", size=(0.6, 0.6, 1.5), location=(2.0, 0.0, 0.0))
+    orig_verts_1 = len(b1.data.vertices)
+    orig_polys_1 = len(b1.data.polygons)
+
+    _select_only([b1, b2])
+    dmg = bpy.context.scene.fdt_damage
+    dmg.enable_edge_chip = True
+    dmg.enable_corner_break = True
+    dmg.enable_spalling = False
+
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    reg = ds.load_registry(bpy.context.scene)
+    assert len(reg) == 2
+    offsets = sorted(e["seed_offset"] for e in reg.values())
+    assert offsets[0] != offsets[1], f"Expected distinct per-object seed offsets, got {offsets}"
+
+    # Verify meshes differ in local vertex coordinates due to varied seed offsets
+    coords1 = sorted((round(v.co.x, 4), round(v.co.y, 4), round(v.co.z, 4)) for v in b1.data.vertices)
+    coords2 = sorted((round(v.co.x, 4), round(v.co.y, 4), round(v.co.z, 4)) for v in b2.data.vertices)
+    assert coords1 != coords2, "Multi-object damage produced identical local patterns!"
+
+    # Revert both
+    _select_only([b1, b2])
+    assert bpy.ops.fdt.damage_revert() == {"FINISHED"}
+    assert len(b1.data.vertices) == orig_verts_1 and len(b1.data.polygons) == orig_polys_1
+    assert len(b2.data.vertices) == orig_verts_1 and len(b2.data.polygons) == orig_polys_1
+    assert ds.DAMAGE_ID_PROP not in b1 and ds.DAMAGE_ID_PROP not in b2
+    assert ds.COL_BACKUP not in bpy.data.collections
+    assert ds.COL_STAMPS not in bpy.data.collections
+
+
+def test_d05_selection_mask_restricts_damage_to_tagged_edges() -> None:
+    _reset_scene()
+    block = _make_concrete_block("MaskBox_D05", size=(1.0, 1.0, 1.0))
+
+    # Tag ONLY top-front edge (z > 0.45 and y < -0.45)
+    for e in block.data.edges:
+        v0 = block.data.vertices[e.vertices[0]].co
+        v1 = block.data.vertices[e.vertices[1]].co
+        mid = (v0 + v1) * 0.5
+        e.select = (mid.z > 0.45 and mid.y < -0.45)
+    for p in block.data.polygons:
+        p.select = False
+
+    _select_only([block])
+    dmg = bpy.context.scene.fdt_damage
+    dmg.enable_edge_chip = True
+    dmg.edge_coverage = 1.0
+    dmg.edge_depth_mm = 60.0
+    dmg.enable_corner_break = False
+    dmg.enable_spalling = False
+    dmg.enable_cracks = False
+
+    assert bpy.ops.fdt.damage_tag_selection() == {"FINISHED"}
+    assert dmg.target_mode == "TAGGED_ONLY"
+
+    # Every newly displaced vertex should lie near z > 0.3, y < -0.3; bottom-back corners remain exact
+    new_verts = [
+        v.co for v in block.data.vertices
+        if not (abs(abs(v.co.x) - 0.5) < 1e-4 and abs(abs(v.co.y) - 0.5) < 1e-4 and abs(abs(v.co.z) - 0.5) < 1e-4)
+    ]
+    assert len(new_verts) > 0, "Expected chipped verts on tagged edge"
+    assert all(co.z > 0.2 and co.y < -0.2 for co in new_verts), "Untagged edges should not be chipped!"
+
+
+def test_d06_stamps_cut_and_cleanup_on_bake() -> None:
+    _reset_scene()
+    mat_outer = bpy.data.materials.new("Wall_Outer")
+    mat_inner = bpy.data.materials.new("Concrete_Break")
+    wall = _make_concrete_block("Wall_D06", size=(2.0, 0.3, 2.0), outer_mat=mat_outer)
+    _select_only([wall])
+
+    dmg = bpy.context.scene.fdt_damage
+    dmg.target_mode = "STAMPS_ONLY"
+    dmg.inner_material = mat_inner
+    dmg.apply_weighted_normal = True
+    dmg.keep_original_backup = False
+
+    # Add 1 CRATER, 1 CHIP, 1 CRACK stamp on front face (y = -0.15, normal = (0, -1, 0))
+    for stype, x in (("CRATER", -0.5), ("CHIP", 0.0), ("CRACK", 0.5)):
+        res = bpy.ops.fdt.damage_add_stamp(
+            stamp_type=stype,
+            location=(x, -0.15, 0.0),
+            normal=(0.0, -1.0, 0.0),
+            radius_mm=140.0,
+            depth_mm=45.0,
+        )
+        assert res == {"FINISHED"}
+
+    reg = ds.load_registry(bpy.context.scene)
+    entry = next(iter(reg.values()))
+    assert len(ds.list_stamps_for_did(entry["did"])) == 3
+    assert entry["cur_tris"] > entry["orig_tris"], "Live tri counter should reflect stamp cuts"
+
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+
+    # Zero n-gons, zero leftover modifiers, zero stamps, zero backup
+    assert all(len(p.vertices) <= 4 for p in wall.data.polygons), "Baked mesh must have zero n-gons!"
+    assert len(wall.modifiers) == 0, "Baked mesh must have zero leftover modifiers!"
+    assert len(ds.load_registry(bpy.context.scene)) == 0
+    assert ds.COL_STAMPS not in bpy.data.collections
+    assert ds.COL_BACKUP not in bpy.data.collections
+
+    sharp_attr = wall.data.attributes.get("sharp_edge")
+    assert sharp_attr is not None
+    sharp_vals = [False] * len(wall.data.edges)
+    sharp_attr.data.foreach_get("value", sharp_vals)
+    assert any(sharp_vals), "Fracture rims must be marked sharp!"
+    assert mat_inner in list(wall.data.materials)
+    assert wall.data.uv_layers.get("UVMap0") is not None
+
+
+def test_d07_keep_backup_and_reedit_roundtrip() -> None:
+    _reset_scene()
+    block = _make_concrete_block("Block_D07", size=(1.0, 1.0, 1.0))
+    orig_polys = len(block.data.polygons)
+    _select_only([block])
+
+    dmg = bpy.context.scene.fdt_damage
+    dmg.keep_original_backup = True
+    dmg.enable_edge_chip = True
+    dmg.enable_corner_break = True
+
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+
+    reg = ds.load_registry(bpy.context.scene)
+    assert len(reg) == 1
+    entry = next(iter(reg.values()))
+    assert entry["baked"] is True and entry["has_backup"] is True
+    assert ds.find_backup_by_did(entry["did"]) is not None
+
+    # Re-edit then Revert
+    assert bpy.ops.fdt.damage_reedit() == {"FINISHED"}
+    reg2 = ds.load_registry(bpy.context.scene)
+    assert next(iter(reg2.values()))["baked"] is False
+
+    assert bpy.ops.fdt.damage_revert() == {"FINISHED"}
+    assert len(block.data.polygons) == orig_polys
+
+
+def test_d08_vault_protected_objects_skipped() -> None:
+    _reset_scene()
+    vault_obj = _make_concrete_block("Vault_Protected", size=(1.0, 1.0, 1.0))
+    zone_shield.mark_protected(vault_obj)
+    _select_only([vault_obj])
+
+    res = bpy.ops.fdt.damage_add()
+    assert res == {"CANCELLED"}, "Protected Vault objects must never be damaged!"
+    assert len(ds.load_registry(bpy.context.scene)) == 0
+
+
+def test_d09_damage_panel_draw_and_icon() -> None:
+    _reset_scene()
+    icon_path = Path(icons.get_icon_path("tool_damage"))
+    assert icon_path.is_file(), f"Missing tool_damage.png at {icon_path}"
+    hdr = icon_path.read_bytes()[:24]
+    assert hdr[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", hdr[16:24]) == (64, 64)
+
+    class _MockLayout:
+        def __init__(self):
+            self.props = []
+            self.ops = []
+            self.scale_y = 1.0
+            self.enabled = True
+            self.alert = False
+
+        def row(self, align=False):
+            return self
+
+        def column(self, align=False):
+            return self
+
+        def box(self):
+            return self
+
+        def label(self, text="", **kwargs):
+            return None
+
+        def prop(self, data, prop_name, **kwargs):
+            assert hasattr(data, prop_name), f"Missing RNA prop: {prop_name}"
+            self.props.append(prop_name)
+
+        def operator(self, op_id, text="", **kwargs):
+            self.ops.append(op_id)
+            return type("_OpProps", (), {})()
+
+    block = _make_concrete_block("Panel_D09")
+    _select_only([block])
+
+    # Idle draw
+    panel_damage.draw_damage(_MockLayout(), bpy.context)
+
+    # Live draw
+    bpy.ops.fdt.damage_add()
+    panel_damage.draw_damage(_MockLayout(), bpy.context)
+
+    # Baked with backup draw
+    bpy.context.scene.fdt_damage.keep_original_backup = True
+    bpy.ops.fdt.damage_bake()
+    panel_damage.draw_damage(_MockLayout(), bpy.context)
+
+
+ALL_TESTS = [
+    test_d01_edge_and_corner_cutters_manifold_and_deterministic,
+    test_d02_spall_and_crack_cutters_polycount_bounded,
+    test_d03_add_damage_preserves_outer_uvs_and_tags_inner_faces,
+    test_d04_multi_object_auto_varied_seed_and_revert,
+    test_d05_selection_mask_restricts_damage_to_tagged_edges,
+    test_d06_stamps_cut_and_cleanup_on_bake,
+    test_d07_keep_backup_and_reedit_roundtrip,
+    test_d08_vault_protected_objects_skipped,
+    test_d09_damage_panel_draw_and_icon,
+]

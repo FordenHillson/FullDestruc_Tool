@@ -6,24 +6,40 @@ Usage:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 import traceback
 
 import bpy
 
-ADDONS_DIR = r"C:\Users\saetanpee\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons"
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(TESTS_DIR)
+ADDON_DIR = os.path.join(REPO_ROOT, "addon")
+ADDONS_DIR = r"C:\Users\saetanpee\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons"
 
-for path in (ADDONS_DIR, TESTS_DIR):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+if TESTS_DIR not in sys.path:
+    sys.path.insert(0, TESTS_DIR)
 
-import FullDestruc_Tool as fdt
+if os.path.isfile(os.path.join(ADDON_DIR, "__init__.py")):
+    spec = importlib.util.spec_from_file_location(
+        "FullDestruc_Tool",
+        os.path.join(ADDON_DIR, "__init__.py"),
+        submodule_search_locations=[ADDON_DIR],
+    )
+    assert spec is not None and spec.loader is not None
+    fdt = importlib.util.module_from_spec(spec)
+    sys.modules["FullDestruc_Tool"] = fdt
+    spec.loader.exec_module(fdt)
+else:
+    if ADDONS_DIR not in sys.path:
+        sys.path.insert(0, ADDONS_DIR)
+    import FullDestruc_Tool as fdt
 
 fdt.register()
 
 import test_apple_bite
+import test_damage
 import test_rebar
 import test_rebar_debris
 import test_rebar_generate
@@ -33,6 +49,7 @@ import test_ui_redesign
 
 SUITES = (
     ("apple_bite", test_apple_bite),
+    ("damage", test_damage),
     ("rebar", test_rebar),
     ("rebar_debris", test_rebar_debris),
     ("rebar_generate", test_rebar_generate),

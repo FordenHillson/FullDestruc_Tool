@@ -15,7 +15,7 @@ bl_info = {
 import importlib
 import sys
 
-from . import ops, preferences, props, props_fracture, props_tools, ui
+from . import ops, preferences, props, props_damage, props_fracture, props_tools, ui
 
 
 _RELOAD_ORDER = (
@@ -50,11 +50,16 @@ _RELOAD_ORDER = (
     "core.fracture_seeds",
     "core.fracture_geonodes",
     "core.fracture",
+    "core.damage_state",
+    "core.damage_concrete",
+    "core.damage_engine",
+    "core.damage_finalize",
     "core",
     "preferences",
     "props",
     "props_tools",
     "props_fracture",
+    "props_damage",
     "ops.material_picker",
     "ops.apple_bite_ops",
     "ops.rebar_ops",
@@ -62,6 +67,7 @@ _RELOAD_ORDER = (
     "ops.batch_ops",
     "ops.brick_ops",
     "ops.fracture_ops",
+    "ops.damage_ops",
     "ops",
     "ui.cutter_gizmo",
     "ui.wheel_menu",
@@ -69,6 +75,7 @@ _RELOAD_ORDER = (
     "ui.panel_rebar",
     "ui.panel_tools",
     "ui.panel_fracture",
+    "ui.panel_damage",
     "ui.panel_n",
     "ui.qt_window",
     "ui.qt_bridge",
@@ -104,6 +111,7 @@ def register():
     props.register()
     props_tools.register()
     props_fracture.register()
+    props_damage.register()
     ops.register()
     ui.register()
     live_sync.register()
@@ -115,6 +123,7 @@ def unregister():
     live_sync.unregister()
     ui.unregister()
     ops.unregister()
+    props_damage.unregister()
     props_fracture.unregister()
     props_tools.unregister()
     props.unregister()
