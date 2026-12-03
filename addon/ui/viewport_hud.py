@@ -16,7 +16,7 @@ import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
 
-from ..core import apple_bite, rebar_state, zone_registry
+from ..core import apple_bite, rebar_state
 from ..core.apple_bite import CUTTER_PROP
 from ..core.session import load_session_readonly
 
@@ -77,8 +77,8 @@ def compute_dock_layout(
     region_width: float,
     mode: str,
     *,
-    zone_token: str = "A",
-    zone_color: tuple[float, float, float, float] = COL_AMBER,
+    cutter_label: str = "",
+    cutter_color: tuple[float, float, float, float] = COL_AMBER,
     active_cutters: int = 0,
     total_cutters: int = 0,
     view_mode: str = "ALL",
@@ -114,10 +114,10 @@ def compute_dock_layout(
     raw_items: list[tuple[str, str, str, str, tuple[float, float, float, float], str, bool, bool, float]] = []
     # tuple: (slot_id, label, icon, op_id, accent, style, divider_before, enabled, extra_w)
 
-    z_short = (zone_token or "A")[: (4 if compact else 8)]
+    base_lbl = (cutter_label or "Color").strip()
+    c_lbl = base_lbl[: (6 if compact else 12)]
     if mode == "APPLE_PHASE_A":
-        z_lbl = z_short if compact else f"Zone {z_short}"
-        raw_items.append(("zone", z_lbl, "zone_dot", "fdt.viewport_zone_quick", zone_color, "zone", False, True, 2.0))
+        raw_items.append(("cutter_style", c_lbl, "zone_dot", "fdt.cutter_name_color_popup", cutter_color, "zone", False, True, 2.0))
         raw_items.append(
             ("add_box", "+Box" if compact else "+ Add Box", "plus_box", "fdt.applebite_add_box", COL_AMBER, "hero_amber", True, True, 4.0)
         )
@@ -125,8 +125,7 @@ def compute_dock_layout(
         raw_items.append(("cancel_zero", "", "cross", "fdt.applebite_cancel", COL_RED, "subtle", True, True, 0.0))
 
     elif mode == "APPLE_PHASE_B":
-        z_lbl = z_short if compact else f"Zone {z_short}"
-        raw_items.append(("zone", z_lbl, "zone_dot", "fdt.viewport_zone_quick", zone_color, "zone", False, True, 2.0))
+        raw_items.append(("cutter_style", c_lbl, "zone_dot", "fdt.cutter_name_color_popup", cutter_color, "zone", False, True, 2.0))
         raw_items.append(("add_box", "+Box", "plus_box", "fdt.applebite_add_box", COL_AMBER, "normal", True, True, 0.0))
         raw_items.append(("draw", "Draw", "pen", "fdt.applebite_draw_cutter", COL_ROSE, "normal", False, True, 0.0))
         v_short = VIEW_SHORT.get(view_mode, "All")
@@ -512,17 +511,19 @@ def _resolve_dock_mode(context) -> tuple[str | None, dict]:
                     active_c += 1
         _CUTTER_COUNT_CACHE = (sess_ptr, n_objs, total_c, active_c)
 
-    zone_key = str(getattr(settings, "active_zone", "A") or "A")
-    active_obj = getattr(context, "active_object", None)
-    if active_obj is not None and bool(active_obj.get(CUTTER_PROP, False)):
-        zone_key = str(active_obj.get(apple_bite.CUTTER_ZONE_PROP, zone_key) or zone_key)
-    zdef = zone_registry.resolve_zone(zone_key, scene)
-    z_col = (float(zdef.color[0]), float(zdef.color[1]), float(zdef.color[2]), 1.0)
+    active_cutter = apple_bite.get_active_session_cutter(context, session)
+    if active_cutter is not None:
+        c_lbl = active_cutter.name
+        c_rgba = apple_bite.get_cutter_color(active_cutter)
+    else:
+        c_lbl = "Color"
+        c_rgba = apple_bite.get_active_brush_color(scene)
+    c_col = (float(c_rgba[0]), float(c_rgba[1]), float(c_rgba[2]), 1.0)
 
     mode = "APPLE_PHASE_A" if total_c == 0 else "APPLE_PHASE_B"
     return mode, {
-        "zone_token": zdef.token,
-        "zone_color": z_col,
+        "cutter_label": c_lbl,
+        "cutter_color": c_col,
         "active_cutters": active_c,
         "total_cutters": total_c,
         "view_mode": str(getattr(settings, "preview_display_mode", "ALL") or "ALL"),
@@ -531,49 +532,6 @@ def _resolve_dock_mode(context) -> tuple[str | None, dict]:
             getattr(settings, "apply_keep_result", True) or getattr(settings, "apply_keep_pieces", True)
         ),
     }
-
-
-# ---------------------------------------------------------------------------
-# Operators supporting the Viewport Dock
-# ---------------------------------------------------------------------------
-
-
-class FDT_OT_viewport_zone_quick(bpy.types.Operator):
-    """Open searchable Zone Picker for selected cutter, or quick-switch Active Zone."""
-
-    bl_idname = "fdt.viewport_zone_quick"
-    bl_label = "Quick Zone"
-    bl_description = "เลือกหรือเปลี่ยน Zone ของกล่องตัดที่เลือกอยู่ (หรือ Active Zone สำหรับกล่องถัดไป)"
-    bl_options = {"REGISTER"}
-
-    def invoke(self, context, event):
-        obj = getattr(context, "active_object", None)
-        if obj is not None and bool(obj.get(CUTTER_PROP, False)):
-            return bpy.ops.fdt.zone_picker("INVOKE_DEFAULT", cutter_name=obj.name)
-        return context.window_manager.invoke_popup(self, width=300)
-
-    def draw(self, context):
-        layout = self.layout
-        scene = context.scene
-        settings = scene.fdt_settings
-        layout.label(text="Active Zone (New Cutters)", icon="COLOR")
-        layout.prop(settings, "active_zone", text="")
-        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
-        for zdef in zone_registry.load_zones(scene)[:8]:
-            op = grid.operator(
-                "fdt.applebite_set_zone",
-                text=zdef.token[:8],
-                depress=(settings.active_zone == zdef.key),
-            )
-            op.zone = zdef.key
-        layout.separator()
-        row = layout.row(align=True)
-        op_new = row.operator("fdt.zone_manage", text="New Zone", icon="ADD")
-        op_new.action = "NEW"
-        op_new.zone_key = settings.active_zone
-
-    def execute(self, context):
-        return {"FINISHED"}
 
 
 # ---------------------------------------------------------------------------
@@ -662,8 +620,8 @@ def _compute_context_dock_layout(context) -> tuple[DockLayout | None, dict]:
     layout = compute_dock_layout(
         float(region.width),
         mode,
-        zone_token=str(state.get("zone_token", "A")),
-        zone_color=state.get("zone_color", COL_AMBER),
+        cutter_label=str(state.get("cutter_label", "Color")),
+        cutter_color=state.get("cutter_color", COL_AMBER),
         active_cutters=int(state.get("active_cutters", 0)),
         total_cutters=int(state.get("total_cutters", 0)),
         view_mode=str(state.get("view_mode", "ALL")),
@@ -792,7 +750,7 @@ class FDT_GT_dock_pill(bpy.types.Gizmo):
 
 # Fixed slot registry -> (slot_id, operator_id)
 _DOCK_SLOTS: tuple[tuple[str, str], ...] = (
-    ("zone", "fdt.viewport_zone_quick"),
+    ("cutter_style", "fdt.cutter_name_color_popup"),
     ("add_box", "fdt.applebite_add_box"),
     ("draw", "fdt.applebite_draw_cutter"),
     ("view", "fdt.view_mode_wheel_menu"),
@@ -874,7 +832,6 @@ class FDT_GGT_viewport_dock(bpy.types.GizmoGroup):
 
 
 CLASSES = (
-    FDT_OT_viewport_zone_quick,
     FDT_GT_dock_pill,
     FDT_GGT_viewport_dock,
 )

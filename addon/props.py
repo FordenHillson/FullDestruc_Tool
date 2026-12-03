@@ -15,8 +15,7 @@ from bpy.props import (
 )
 
 from .core import apple_bite, rebar_state
-
-ZONE_ITEMS = [(chr(c), f"Zone {chr(c)}", f"Assign cutters to Zone {chr(c)}") for c in range(ord("A"), ord("Z") + 1)]
+from .core.session import DEFAULT_CUTTER_COLOR, normalize_rgba
 
 _BAR_SIZE_ITEMS = [
     ("RB6", "RB6", "เส้นเหล็กหนา 6 มม."),
@@ -44,42 +43,67 @@ _DENSITY_ITEMS = [
     ("CUSTOM", "Custom", "กำหนดระยะเองในส่วนขั้นสูง"),
 ]
 _LOADING_DENSITY = False
-_SYNCING_ACTIVE_ZONE = False
+_SYNCING_ACTIVE_COLOR = False
 
 
-def set_active_zone_silent(settings, zone_key: str) -> None:
-    """Update ``settings.active_zone`` without triggering selected-cutter reassignment."""
-    global _SYNCING_ACTIVE_ZONE
+def set_active_color_silent(settings, rgba: tuple[float, float, float, float]) -> None:
+    """Update ``settings.active_cutter_color`` without triggering selected-cutter repaint."""
+    global _SYNCING_ACTIVE_COLOR
     if settings is None:
         return
-    _SYNCING_ACTIVE_ZONE = True
+    col = normalize_rgba(rgba)
+    _SYNCING_ACTIVE_COLOR = True
     try:
-        settings.active_zone = zone_key
+        settings.active_cutter_color = (col[0], col[1], col[2], 1.0)
     finally:
-        _SYNCING_ACTIVE_ZONE = False
+        _SYNCING_ACTIVE_COLOR = False
 
 
-def _zone_items(self, context):
-    """Dynamic zone list from the Scene registry: identifier=key, label=token."""
-    from .core import zone_registry
-
-    scene = getattr(context, "scene", None) if context is not None else None
-    return zone_registry.iter_zone_items(scene)
-
-
-def _on_active_zone_changed(self, context):
-    """Apply active_zone dropdown changes to any currently selected Apple Bite cutters."""
-    if _SYNCING_ACTIVE_ZONE:
+def _on_active_color_changed(self, context):
+    """Apply explicit brush-color changes to any currently selected Apple Bite cutters."""
+    if _SYNCING_ACTIVE_COLOR:
         return
     if context is None or getattr(context, "scene", None) is None:
         return
-    selected = list(getattr(context, "selected_objects", ()) or ())
-    edit_obj = getattr(context, "edit_object", None)
-    if edit_obj is not None and edit_obj not in selected:
-        selected.append(edit_obj)
+    selected = apple_bite.get_selected_session_cutters(context)
     if not selected:
         return
-    apple_bite.set_cutters_zone(context, selected, self.active_zone)
+    apple_bite.set_cutters_color(context, selected, tuple(self.active_cutter_color), update_brush=False)
+
+
+def _get_selected_cutter_name(self) -> str:
+    ctx = getattr(bpy, "context", None)
+    cutter = apple_bite.get_active_session_cutter(ctx)
+    return cutter.name if cutter is not None else ""
+
+
+def _set_selected_cutter_name(self, value: str) -> None:
+    ctx = getattr(bpy, "context", None)
+    cutter = apple_bite.get_active_session_cutter(ctx)
+    if cutter is None:
+        return
+    desired = str(value or "").strip()
+    if desired and desired != cutter.name:
+        apple_bite.rename_cutter(ctx, cutter, desired)
+
+
+def _get_selected_cutter_color(self):
+    ctx = getattr(bpy, "context", None)
+    cutter = apple_bite.get_active_session_cutter(ctx)
+    if cutter is not None:
+        rgba = apple_bite.get_cutter_color(cutter)
+        return (rgba[0], rgba[1], rgba[2], 1.0)
+    rgba = normalize_rgba(getattr(self, "active_cutter_color", DEFAULT_CUTTER_COLOR))
+    return (rgba[0], rgba[1], rgba[2], 1.0)
+
+
+def _set_selected_cutter_color(self, value) -> None:
+    rgba = normalize_rgba(value)
+    set_active_color_silent(self, rgba)
+    ctx = getattr(bpy, "context", None)
+    selected = apple_bite.get_selected_session_cutters(ctx)
+    if selected:
+        apple_bite.set_cutters_color(ctx, selected, rgba, update_brush=False)
 
 
 def _on_live_setting_changed(self, context):
@@ -182,12 +206,12 @@ def _on_preview_display_changed(self, context):
                     except Exception:
                         pass
         if pcs_col is not None:
-            sel_zones = gpu_preview.get_selected_cutter_zones() if disp_mode == "PIECES" else set()
+            sel_cutters = gpu_preview.get_selected_cutter_names() if disp_mode == "PIECES" else set()
             for o in pcs_col.objects:
                 if o.type == "MESH":
-                    if disp_mode == "PIECES" and sel_zones:
-                        pz = str(o.get("fdt_piece_zone", "A") or "A").strip() or "A"
-                        want_hide = pz not in sel_zones
+                    if disp_mode == "PIECES" and sel_cutters:
+                        pc = str(o.get("fdt_piece_cutter", "") or "")
+                        want_hide = pc not in sel_cutters
                     else:
                         want_hide = hide_pcs
                     if bool(o.hide_get()) != want_hide:
@@ -228,6 +252,24 @@ def _on_cutter_layer_index_changed(self, context):
     apple_bite.select_cutter(context, cname)
 
 
+def _on_layer_item_name_changed(self, context) -> None:
+    """Rename the linked cutter object when the user edits its name inline in Cutter Layers."""
+    if _SYNCING_CUTTER_LIST:
+        return
+    cid = str(getattr(self, "cid", "") or "")
+    new_name = str(getattr(self, "name", "") or "").strip()
+    if not new_name:
+        return
+    target_obj = None
+    if cid:
+        for obj in bpy.data.objects:
+            if str(obj.get("fdt_cutter_id", "") or "") == cid:
+                target_obj = obj
+                break
+    if target_obj is not None and target_obj.name != new_name:
+        apple_bite.rename_cutter(context, target_obj, new_name)
+
+
 def sync_cutter_layer_items(scene, session=None, active_name: str | None = None) -> None:
     """Keep ``scene.fdt_settings.cutter_layer_items`` mirrored to ``session.cutters``."""
     global _SYNCING_CUTTER_LIST
@@ -252,19 +294,32 @@ def sync_cutter_layer_items(scene, session=None, active_name: str | None = None)
             return
 
         desired = [
-            (str(c.name), str(c.zone), bool(c.muted), bool(c.rough))
+            (
+                str(c.name),
+                str(c.cid),
+                tuple(round(float(x), 3) for x in normalize_rgba(c.color)),
+                bool(c.muted),
+                bool(c.rough),
+            )
             for c in session.cutters
         ]
         current = [
-            (str(it.name), str(it.zone), bool(it.muted), bool(it.rough))
+            (
+                str(it.name),
+                str(it.cid),
+                tuple(round(float(x), 3) for x in it.color),
+                bool(it.muted),
+                bool(it.rough),
+            )
             for it in items
         ]
         if current != desired:
             items.clear()
-            for cname, czone, cmuted, crough in desired:
+            for cname, ccid, ccol, cmuted, crough in desired:
                 it = items.add()
+                it.cid = ccid
                 it.name = cname
-                it.zone = czone
+                it.color = ccol
                 it.muted = cmuted
                 it.rough = crough
 
@@ -290,20 +345,50 @@ def sync_cutter_layer_items(scene, session=None, active_name: str | None = None)
 class FDT_CutterLayerItem(bpy.types.PropertyGroup):
     """Mirrored cutter layer row for the scrollable N-Panel UIList."""
 
-    name: StringProperty(name="Cutter Name", default="")
-    zone: StringProperty(name="Zone Key", default="A")
+    name: StringProperty(name="Cutter Name", default="", maxlen=63, update=_on_layer_item_name_changed)
+    cid: StringProperty(name="Cutter ID", default="")
+    color: FloatVectorProperty(
+        name="Color",
+        size=4,
+        min=0.0,
+        max=1.0,
+        subtype="COLOR_GAMMA",
+        default=DEFAULT_CUTTER_COLOR,
+    )
     muted: BoolProperty(name="Muted", default=False)
     rough: BoolProperty(name="Rough", default=False)
 
 
 class FDT_SceneSettings(bpy.types.PropertyGroup):
-    # Zone selection for new/selected cutters
-    active_zone: EnumProperty(
-        name="Active Zone",
-        description="Zone tagged onto new/selected cutters — from the Scene zone registry (type to search)",
-        items=_zone_items,
-        default=0,  # Blender requires an index default for dynamic EnumProperty items
-        update=_on_active_zone_changed,
+    # Painting-style Active Color + Live Selected Cutter Name/Color
+    active_cutter_color: FloatVectorProperty(
+        name="Active Color",
+        description="Painting brush color applied to newly created cutters (and selected cutters when changed)",
+        size=4,
+        min=0.0,
+        max=1.0,
+        subtype="COLOR_GAMMA",
+        default=DEFAULT_CUTTER_COLOR,
+        update=_on_active_color_changed,
+    )
+    selected_cutter_color: FloatVectorProperty(
+        name="Cutter Color",
+        description="Color of the selected cutter (or Active Brush Color when none selected); editing paints selected cutters and sets brush color",
+        size=4,
+        min=0.0,
+        max=1.0,
+        subtype="COLOR_GAMMA",
+        default=DEFAULT_CUTTER_COLOR,
+        get=_get_selected_cutter_color,
+        set=_set_selected_cutter_color,
+    )
+    selected_cutter_name: StringProperty(
+        name="Cutter Name",
+        description="Free-form name of the selected cutter (also used as the baked cut piece name on Apply)",
+        default="",
+        maxlen=63,
+        get=_get_selected_cutter_name,
+        set=_set_selected_cutter_name,
     )
 
     # Cutter sizing
@@ -462,8 +547,8 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         default=True,
     )
     apply_keep_pieces: BoolProperty(
-        name="Keep Cut Pieces (Zones)",
-        description="Keep separated cut pieces tagged with their Zone IDs on Apply",
+        name="Keep Cut Pieces",
+        description="Keep separated cut pieces named after each cutter on Apply",
         default=True,
     )
     apply_auto_fill_caps: BoolProperty(
@@ -495,16 +580,16 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         default="APPLE_BITE",
     )
 
-    # Live Zone Grid GPU Overlay & Zero-Lag Preview View Filter
+    # Live Cut Grid GPU Overlay & Zero-Lag Preview View Filter
     show_zone_grid: BoolProperty(
-        name="Zone Grid",
-        description="Project a zone-colored grid overlay onto mesh areas overlapped by active cutters",
+        name="Cut Grid",
+        description="Project a cutter-colored grid overlay onto mesh areas overlapped by active cutters",
         default=True,
         update=_on_preview_display_changed,
     )
     zone_grid_size: FloatProperty(
         name="Grid Size",
-        description="World-space cell size (meters) of the projected Zone Grid overlay",
+        description="World-space cell size (meters) of the projected Cut Grid overlay",
         default=0.35,
         min=0.05,
         max=5.0,
@@ -515,51 +600,12 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         description="Choose what to show in the 3D Viewport while moving/editing cutters (zero lag)",
         items=[
             ("ALL", "All", "Show main building + cut piece(s) + cutters"),
-            ("PIECES", "Piece Only", "Show ONLY the cut piece(s) + cutter box (hide main building)"),
+            ("PIECES", "Piece Only", "Show ONLY the cut piece(s) of the selected cutter(s) + cutters"),
             ("MAIN", "Hole Only", "Show ONLY the main building with the cut hole + cutter box"),
-            ("MAIN_WIRE", "Hole + Wire", "Main building solid + the removed/cut pieces shown as wireframe in zone color"),
+            ("MAIN_WIRE", "Hole + Wire", "Main building solid + the removed/cut pieces shown as wireframe in cutter color"),
         ],
         default="ALL",
         update=_on_preview_display_changed,
-    )
-
-    # User-driven Object Rename tool (independent of Zone Registry)
-    ui_show_rename: BoolProperty(
-        name="Rename Objects",
-        description="เปิดหรือยุบแผงเปลี่ยนชื่อ Object",
-        default=True,
-    )
-    rename_mode: EnumProperty(
-        name="Rename Mode",
-        description="เลือกรูปแบบการเปลี่ยนชื่อ: พิมพ์ชื่อใหม่ทั้งหมด หรือเปลี่ยนเฉพาะส่วน ID ในชื่อเดิม (ไม่ยึดกับ Zone)",
-        items=[
-            ("FULL", "Full Name", "พิมพ์ชื่อใหม่ตรง ๆ (เลือกหลายชิ้นจะรันเลข _01, _02 ให้อัตโนมัติ)"),
-            ("TAG", "Replace ID", "เปลี่ยนเฉพาะส่วน _ID-... หรือ _FDST_ID-... ในชื่อเดิม (เช่น _ID-B_18 -> _ID-A_18)"),
-        ],
-        default="FULL",
-    )
-    rename_text: StringProperty(
-        name="New Name",
-        description="พิมพ์ชื่อใหม่ หรือรหัส ID ที่ต้องการ (ไม่ยึดติดกับ Zone)",
-        default="",
-        maxlen=63,
-    )
-    rename_auto_number: BoolProperty(
-        name="Auto #",
-        description="เติมเลขลำดับ _01, _02 ต่อท้ายอัตโนมัติเมื่อเลือกหลายชิ้น",
-        default=True,
-    )
-    rename_start_index: IntProperty(
-        name="Start",
-        description="เลขเริ่มต้นสำหรับรันเลขลำดับเมื่อเลือกหลายชิ้น",
-        default=1,
-        min=0,
-        max=9999,
-    )
-    rename_sync_mesh: BoolProperty(
-        name="Sync Mesh",
-        description="เปลี่ยนชื่อ Mesh Data ให้ตรงกับชื่อ Object ด้วย (เฉพาะ Mesh ที่ไม่ได้แชร์กัน)",
-        default=True,
     )
 
     # Scrollable Cutter Layers UIList state (collapsed by default for minimal single-screen N-Panel)

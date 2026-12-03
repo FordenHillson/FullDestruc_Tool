@@ -13,7 +13,7 @@ from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from ..core import apple_bite, zone_registry
+from ..core import apple_bite
 from ..core.apple_bite import CUTTER_PROP
 from ..core.session import has_active_session, load_session
 
@@ -57,7 +57,7 @@ class FDT_MT_cutter_wheel(bpy.types.Menu):
         cname = obj.name if (obj is not None and bool(obj.get(CUTTER_PROP, False))) else ""
 
         pie.operator("fdt.applebite_pick_axis", text="Next Box (3D Axis)", icon="ORIENTATION_LOCAL")
-        op_z = pie.operator("fdt.applebite_cycle_zone", text="Change Zone", icon="COLOR")
+        op_z = pie.operator("fdt.cutter_name_color_popup", text="Name / Color", icon="COLOR")
         op_z.cutter_name = cname
         op_del = pie.operator("fdt.applebite_delete_cutter", text="Delete Box", icon="X")
         op_del.cutter_name = cname
@@ -177,7 +177,7 @@ class FDT_OT_applebite_pick_axis(bpy.types.Operator):
         blf.size(font_id, 15)
         blf.color(font_id, 1.0, 0.90, 0.30, 1.0)
         if self._hovered_dir:
-            msg = f"[Next Box] Left-click to place next zone along {self._hovered_dir}  (RMB / ESC Cancel)"
+            msg = f"[Next Box] Left-click to place next box along {self._hovered_dir}  (RMB / ESC Cancel)"
         else:
             msg = "[Next Box] Hover and left-click a 3D axis (+X, -X, +Y, -Y, +Z, -Z)  (ESC Cancel)"
         blf.position(font_id, 24, 42, 0)
@@ -231,7 +231,6 @@ class FDT_OT_applebite_pick_axis(bpy.types.Operator):
                 ok, msg, _ = apple_bite.add_adjacent_box_cutter(
                     context,
                     direction=picked,
-                    auto_next_zone=True,
                 )
                 settings = getattr(context.scene, "fdt_settings", None)
                 if settings is not None:
@@ -562,7 +561,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
                     col = (0.78, 0.82, 0.90, 0.45)
                     lw = 1.6
                 else:
-                    r, g, b, _ = apple_bite.get_zone_color(entry.zone)
+                    r, g, b, _ = apple_bite.get_cutter_color(obj, entry)
                     col = (r, g, b, 0.82)
                     lw = 2.0
                 gpu.state.line_width_set(lw)
@@ -591,7 +590,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
         font_id = 0
 
         src_entry = next((e for _, e, _ in items if e.name == self.source_cutter), None)
-        src_zone = zone_registry.zone_token(src_entry.zone, context.scene) if src_entry is not None else "?"
+        src_lbl = src_entry.display_name if src_entry is not None else "?"
         dir_word = "ABOVE" if self.position == "ABOVE" else "BELOW"
         accent_col = (0.22, 0.86, 0.62, 0.96) if self.position == "ABOVE" else (0.98, 0.62, 0.16, 0.96)
 
@@ -602,7 +601,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
             if p2 is None:
                 continue
 
-            r, g, b, _ = apple_bite.get_zone_color(entry.zone)
+            r, g, b, _ = apple_bite.get_cutter_color(obj, entry)
             is_src = entry.name == self.source_cutter
             is_hover = entry.name == self._hovered_target
 
@@ -610,7 +609,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
                 _draw_2d_pill_badge(
                     shader,
                     font_id,
-                    f"#{idx + 1} [Zone {zone_registry.zone_token(entry.zone, context.scene)}] (Moving)",
+                    f"#{idx + 1} [{entry.display_name}] (Moving)",
                     p2.x,
                     p2.y,
                     12,
@@ -623,7 +622,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
                 _draw_2d_pill_badge(
                     shader,
                     font_id,
-                    f"#{idx + 1} [Zone {zone_registry.zone_token(entry.zone, context.scene)}]  -> Place [{src_zone}] {dir_word} (#{pred_num})",
+                    f"#{idx + 1} [{entry.display_name}]  -> Place [{src_lbl}] {dir_word} (#{pred_num})",
                     p2.x,
                     p2.y,
                     14,
@@ -635,7 +634,7 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
                 _draw_2d_pill_badge(
                     shader,
                     font_id,
-                    f"#{idx + 1} [Zone {zone_registry.zone_token(entry.zone, context.scene)}]",
+                    f"#{idx + 1} [{entry.display_name}]",
                     p2.x,
                     p2.y,
                     13,
@@ -647,11 +646,11 @@ class FDT_OT_applebite_pick_layer_target(bpy.types.Operator):
         # Bottom guide banner
         if self._hovered_target:
             tgt_entry = next((e for _, e, _ in items if e.name == self._hovered_target), None)
-            tz = zone_registry.zone_token(tgt_entry.zone, context.scene) if tgt_entry is not None else "?"
+            tl = tgt_entry.display_name if tgt_entry is not None else "?"
             pred = self._predict_new_layer_number(items, self._hovered_target)
-            hud = f"[Layer {dir_word}] Left-click to place [Zone {src_zone}] {dir_word} [Zone {tz}] (-> Layer #{pred})   |   RMB / ESC Cancel"
+            hud = f"[Layer {dir_word}] Left-click to place [{src_lbl}] {dir_word} [{tl}] (-> Layer #{pred})   |   RMB / ESC Cancel"
         else:
-            hud = f"[Layer {dir_word}] Hover & left-click target cutter box to place [Zone {src_zone}] {dir_word} it   |   MMB Orbit  |  RMB / ESC Cancel"
+            hud = f"[Layer {dir_word}] Hover & left-click target cutter box to place [{src_lbl}] {dir_word} it   |   MMB Orbit  |  RMB / ESC Cancel"
 
         _draw_2d_pill_badge(
             shader,
@@ -765,9 +764,8 @@ class FDT_GGT_cutter_gear(bpy.types.GizmoGroup):
         if obj is None:
             return
         try:
-            zkey = str(obj.get(apple_bite.CUTTER_ZONE_PROP, "A") or "A")
-            zdef = zone_registry.resolve_zone(zkey, context.scene)
-            self.gear_gizmo.color_highlight = (float(zdef.color[0]), float(zdef.color[1]), float(zdef.color[2]))
+            rgba = apple_bite.get_cutter_color(obj)
+            self.gear_gizmo.color_highlight = (float(rgba[0]), float(rgba[1]), float(rgba[2]))
         except Exception:
             pass
         # Float the gear neatly slightly above the cutter's top face

@@ -45,8 +45,7 @@ MAX_OBB_CUTTERS = 512
 class ImposterCutterDesc:
     name: str
     layer_idx: int
-    zone_letter: str
-    zone_rgba: tuple[float, float, float, float]
+    color_rgba: tuple[float, float, float, float]
     is_obb: bool
     # 4x4 float32 matrix mapping world_pos -> unit cube [-1, 1]^3 (valid when is_obb=True)
     inv_obb_mat: np.ndarray | None
@@ -129,10 +128,10 @@ def pack_obb_cutters_texture_data(
         arr[i, 2, :] = inv_m[2, :]
         arr[i, 3, 0] = float(c.layer_idx)
         arr[i, 3, 1] = 1.0 if c.selected_in_pieces else 0.0
-        arr[i, 4, 0] = float(c.zone_rgba[0])
-        arr[i, 4, 1] = float(c.zone_rgba[1])
-        arr[i, 4, 2] = float(c.zone_rgba[2])
-        arr[i, 4, 3] = float(c.zone_rgba[3])
+        arr[i, 4, 0] = float(c.color_rgba[0])
+        arr[i, 4, 1] = float(c.color_rgba[1])
+        arr[i, 4, 2] = float(c.color_rgba[2])
+        arr[i, 4, 3] = float(c.color_rgba[3])
     return np.ascontiguousarray(arr, dtype=np.float32), n
 
 
@@ -243,21 +242,19 @@ def _classify_blender_cutter(obj, is_rough: bool) -> tuple[bool, np.ndarray, np.
 
 
 def update_imposter_cutters(
-    active_cutters: Sequence[tuple[object, str]],
-    zone_color_fn: Callable[[str], tuple[float, float, float, float]],
+    active_cutters: Sequence[tuple[object, tuple[float, float, float, float]]],
     rough_names: set[str] | None = None,
-    selected_zones: set[str] | None = None,
+    selected_cutters: set[str] | None = None,
 ) -> None:
     """Refresh OBB matrices & special-shape descriptors for all active cutters (< 0.1 ms)."""
     global _CUTTER_DESCS, _OBB_TEX_DIRTY, _HAS_SPECIAL_CUTTERS
     r_set = rough_names or set()
-    sel_z = selected_zones or set()
+    sel_set = selected_cutters or set()
 
     descs: list[ImposterCutterDesc] = []
     has_spec = False
-    for idx, (c_obj, z_raw) in enumerate(active_cutters):
-        z_let = str(z_raw or "A").strip() or "A"
-        z_col = zone_color_fn(z_let)
+    for idx, (c_obj, rgba) in enumerate(active_cutters):
+        c_col = (float(rgba[0]), float(rgba[1]), float(rgba[2]), 1.0)
         is_r = (c_obj.name in r_set) or any(m.name.startswith("FDT_Rough") for m in getattr(c_obj, "modifiers", ()))
         is_box, ctr, hlf = _classify_blender_cutter(c_obj, is_r)
         inv_m = None
@@ -272,11 +269,10 @@ def update_imposter_cutters(
             ImposterCutterDesc(
                 name=c_obj.name,
                 layer_idx=idx,
-                zone_letter=z_let,
-                zone_rgba=(float(z_col[0]), float(z_col[1]), float(z_col[2]), 1.0),
+                color_rgba=c_col,
                 is_obb=is_box,
                 inv_obb_mat=inv_m,
-                selected_in_pieces=(not sel_z) or (z_let in sel_z),
+                selected_in_pieces=(not sel_set) or (c_obj.name in sel_set),
                 obj_ref=c_obj,
                 is_rough=is_r,
             )
@@ -288,16 +284,15 @@ def update_imposter_cutters(
 
 
 def activate_imposter_drag(
-    active_cutters: Sequence[tuple[object, str]],
-    zone_color_fn: Callable[[str], tuple[float, float, float, float]],
+    active_cutters: Sequence[tuple[object, tuple[float, float, float, float]]],
     rough_names: set[str] | None = None,
-    selected_zones: set[str] | None = None,
+    selected_cutters: set[str] | None = None,
 ) -> bool:
     """Activate Imposter Drag mode and update active cutter OBB/special descriptors."""
     global _ACTIVE
     if not HAS_GPU or _INIT_FAILED or (bpy is not None and bpy.app.background):
         return False
-    update_imposter_cutters(active_cutters, zone_color_fn, rough_names=rough_names, selected_zones=selected_zones)
+    update_imposter_cutters(active_cutters, rough_names=rough_names, selected_cutters=selected_cutters)
     _ACTIVE = True
     return True
 
@@ -994,7 +989,7 @@ def _render_special_cutter_masks(mvp) -> bool:
                 signed_layer = float(c.layer_idx + 1) * (1.0 if c.selected_in_pieces else -1.0)
                 stamp_sh.uniform_float(
                     "stamp_meta",
-                    (signed_layer, c.zone_rgba[0], c.zone_rgba[1], c.zone_rgba[2]),
+                    (signed_layer, c.color_rgba[0], c.color_rgba[1], c.color_rgba[2]),
                 )
                 _FS_STAMP_BATCH.draw(stamp_sh)
     finally:

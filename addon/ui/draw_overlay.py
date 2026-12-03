@@ -970,9 +970,9 @@ if PYSIDE_AVAILABLE:
             self,
             cam: CameraSnapshot,
             target_corners: np.ndarray,
-            zone: str,
-            zone_rgba: tuple[float, float, float, float],
-            on_confirm: Callable[[np.ndarray, list[tuple[int, ...]], str], None],
+            label: str,
+            color_rgba: tuple[float, float, float, float],
+            on_confirm: Callable[[np.ndarray, list[tuple[int, ...]]], None],
             on_cancel: Callable[[], None],
             edit_cutter_name: str | None = None,
             on_sculpt_confirm: Callable[[np.ndarray, list[tuple[int, ...]], str, list[int], float], None] | None = None,
@@ -982,11 +982,17 @@ if PYSIDE_AVAILABLE:
             super().__init__(None)
             self._cam = cam
             self._target_corners = target_corners
-            self._zone = str(zone or "A").strip() or "A"
+            self._label = str(label or "New Cutter").strip() or "New Cutter"
+            self._color_rgba = (
+                float(color_rgba[0]),
+                float(color_rgba[1]),
+                float(color_rgba[2]),
+                1.0,
+            )
             self._zone_color = QtGui.QColor(
-                int(zone_rgba[0] * 255),
-                int(zone_rgba[1] * 255),
-                int(zone_rgba[2] * 255),
+                int(color_rgba[0] * 255),
+                int(color_rgba[1] * 255),
+                int(color_rgba[2] * 255),
             )
             self._on_confirm = on_confirm
             self._on_cancel = on_cancel
@@ -1196,40 +1202,40 @@ if PYSIDE_AVAILABLE:
                 n = len(self._points)
                 if self.is_edit_mode:
                     self._hud_label.setText(
-                        f"[Draw Edit{mask_note} | Zone {self._zone}]  "
+                        f"[Draw Edit{mask_note} | {self._label}]  "
                         f"LMB: Corner/Drag | M: Face Mask | Tab: Camera | RMB: Finish ({n} pts)"
                     )
                 else:
                     self._hud_label.setText(
-                        f"[Draw Cutter | Zone {self._zone}]  "
+                        f"[Draw Cutter]  "
                         f"LMB Click: Corner | Drag: Freehand | Close 1st pt / RMB: Finish ({n} pts)"
                     )
             elif self._phase == "READY" and self._ready_pill is not None:
                 if self.is_edit_mode:
                     self._ready_pill.label.setText(
-                        f"[Draw Edit{mask_note} | Zone {self._zone}]  {self._vertex_count} verts  |  "
+                        f"[Draw Edit{mask_note} | {self._label}]  {self._vertex_count} verts  |  "
                         f"Ctrl+Scroll: Vertices  |  Click center dot: Carve / Keep / Add"
                     )
                 else:
                     self._ready_pill.label.setText(
-                        f"[Zone {self._zone}]  {self._vertex_count} verts  |  "
+                        f"[Draw Cutter]  {self._vertex_count} verts  |  "
                         f"Ctrl+Scroll: Vertices  |  Click center dot: Menu"
                     )
             elif self._phase == "CAMERA" and self._camera_hud is not None:
                 if self.is_edit_mode:
                     back_lbl = "Pick Mask (Tab)" if self._return_phase_after_camera == "MASK_PICK" else "Draw Here (Tab)"
                     self._camera_hud.label.setText(
-                        f"[Move Camera{mask_note} | Zone {self._zone}]  "
+                        f"[Move Camera{mask_note} | {self._label}]  "
                         f"Orbit / Pan / Zoom freely, then click '{back_lbl}'"
                     )
                 else:
                     self._camera_hud.label.setText(
-                        f"[Move Camera | Zone {self._zone}]  "
+                        f"[Move Camera]  "
                         f"Orbit / Pan / Zoom freely, then click 'Draw Here (Tab)'"
                     )
             elif self._phase == "EXTRUDE" and self._extrude_hud is not None:
                 self._extrude_hud.label.setText(
-                    f"[Extrude | Zone {self._zone}]  Depth: {self._extrude_length:.2f} m  |  "
+                    f"[Extrude]  Depth: {self._extrude_length:.2f} m  |  "
                     f"Orbit camera freely & drag center dot to Extrude"
                 )
 
@@ -1603,7 +1609,7 @@ if PYSIDE_AVAILABLE:
 
             self._close_subwidgets()
             self.close()
-            self._on_confirm(verts, faces, self._zone)
+            self._on_confirm(verts, faces)
 
         def confirm_through_building(self) -> None:
             if self._phase in ("READY", "EXTRUDE") and len(self._front_3d) >= 3:
@@ -1623,7 +1629,7 @@ if PYSIDE_AVAILABLE:
                     return
                 self._close_subwidgets()
                 self.close()
-                self._on_confirm(verts, faces, self._zone)
+                self._on_confirm(verts, faces)
 
         def confirm_sculpt(self, operation: str) -> None:
             """Extrude locked 2D shape along exact camera rays (Perspective/Ortho) through the target cutter."""
@@ -2141,7 +2147,7 @@ def close_draw_overlay() -> None:
     _active_region_ref = None
 
 
-def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None) -> tuple[bool, str]:
+def open_draw_cutter_overlay(context: bpy.types.Context) -> tuple[bool, str]:
     """Launch the standalone PySide6 Draw, Vertex-Adjust & Radial Wheel overlay over the active 3D Viewport."""
     global _active_overlay, _active_rv3d_ref, _active_win_ref, _active_region_ref, _overlay_timer_running, _blender_hwnd
 
@@ -2190,11 +2196,9 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
     cam = capture_camera_snapshot(rv3d, targets, lw, lh)
     target_corners = collect_target_bbox_corners(targets)
 
-    settings = getattr(context.scene, "fdt_settings", None)
-    active_zone = str(zone or (settings.active_zone if settings else "A") or "A").strip() or "A"
-    zone_rgba = apple_bite.get_zone_color(active_zone)
+    brush_rgba = apple_bite.get_active_brush_color(context.scene)
 
-    def _on_confirm(verts: np.ndarray, faces: list[tuple[int, ...]], z_id: str) -> None:
+    def _on_confirm(verts: np.ndarray, faces: list[tuple[int, ...]]) -> None:
         global _active_overlay, _active_rv3d_ref
         _active_overlay = None
         _active_rv3d_ref = None
@@ -2203,7 +2207,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
                 bpy.context,
                 vertices=verts,
                 faces=faces,
-                zone=z_id,
+                color=brush_rgba,
             )
             st = getattr(bpy.context.scene, "fdt_settings", None)
             if st is not None:
@@ -2223,8 +2227,8 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
     overlay = DrawCutterOverlay(
         cam=cam,
         target_corners=target_corners,
-        zone=active_zone,
-        zone_rgba=zone_rgba,
+        label="New Cutter",
+        color_rgba=brush_rgba,
         on_confirm=_on_confirm,
         on_cancel=_on_cancel,
     )
@@ -2241,7 +2245,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
         _overlay_timer_running = True
         bpy.app.timers.register(_overlay_event_pump, first_interval=0.016, persistent=False)
 
-    return True, f"เปิดโหมดวาดตัวตัด (โซน {active_zone}) แล้ว — วาดปิดรูป แล้วกด Ctrl+ลูกกลิ้ง ปรับจุด หรือคลิกปุ่มกลางเปิดวงล้อได้เลย"
+    return True, "เปิดโหมดวาดตัวตัดแล้ว — วาดปิดรูป แล้วกด Ctrl+ลูกกลิ้ง ปรับจุด หรือคลิกปุ่มกลางเปิดวงล้อได้เลย"
 
 
 def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tuple[bool, str]:
@@ -2299,14 +2303,13 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
     cam = capture_camera_snapshot(rv3d, bbox_objs, lw, lh)
     target_corners = collect_target_bbox_corners(bbox_objs)
 
-    cutter_zone = str(cutter_obj.get(apple_bite.CUTTER_ZONE_PROP, "A") or "A").strip() or "A"
-    zone_rgba = apple_bite.get_zone_color(cutter_zone)
+    color_rgba = apple_bite.get_cutter_color(cutter_obj)
     cutter_faces = collect_cutter_faces_world(cutter_obj)
     dims = cutter_obj.dimensions
     min_dim = min(float(dims.x), float(dims.y), float(dims.z)) if (dims.x > 0 and dims.y > 0 and dims.z > 0) else 2.0
     default_mask_depth = round(min(max(min_dim * 0.45, 0.4), 1.8), 2)
 
-    def _noop_confirm(_v, _f, _z) -> None:
+    def _noop_confirm(_v, _f) -> None:
         pass
 
     def _on_sculpt_confirm(
@@ -2348,8 +2351,8 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
     overlay = DrawCutterOverlay(
         cam=cam,
         target_corners=target_corners,
-        zone=cutter_zone,
-        zone_rgba=zone_rgba,
+        label=cutter_name,
+        color_rgba=color_rgba,
         on_confirm=_noop_confirm,
         on_cancel=_on_cancel,
         edit_cutter_name=cutter_name,
@@ -2370,4 +2373,4 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
         _overlay_timer_running = True
         bpy.app.timers.register(_overlay_event_pump, first_interval=0.016, persistent=False)
 
-    return True, f"เปิดโหมดวาดแต่งตัวตัด '{cutter_name}' (โซน {cutter_zone}) แล้ว — กด Tab ขยับกล้อง หรือวาดปิดรูปแล้วเลือก ปาดออก / เก็บข้างใน / ต่อเติม ได้เลย"
+    return True, f"เปิดโหมดวาดแต่งตัวตัด '{cutter_name}' แล้ว — กด Tab ขยับกล้อง หรือวาดปิดรูปแล้วเลือก ปาดออก / เก็บข้างใน / ต่อเติม ได้เลย"

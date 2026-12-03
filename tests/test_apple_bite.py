@@ -40,7 +40,7 @@ def test_1_enter_exit_cancel_lifecycle() -> None:
     assert ok and sess is not None, f"Enter failed: {msg}"
     assert session.has_active_session(ctx.scene)
 
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(0.5, 0, 0), size=1.5, zone="A")
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(0.5, 0, 0), size=1.5)
     assert ok and cutter is not None, f"Add box cutter failed: {msg}"
 
     ok, msg = apple_bite.exit_session(ctx)
@@ -59,7 +59,7 @@ def test_1_enter_exit_cancel_lifecycle() -> None:
     assert not zone_shield.is_protected_object(pillar), "Protected flag should be removed on restore!"
 
 
-def test_2_multi_object_cutting_and_zone_tagging() -> None:
+def test_2_multi_object_cutting_and_cutter_naming() -> None:
     _reset_scene()
     ctx = bpy.context
     wall = _make_box("Building_Wall", location=(0, 0, 0), scale=(4, 0.4, 3))
@@ -70,27 +70,28 @@ def test_2_multi_object_cutting_and_zone_tagging() -> None:
     assert ok and sess is not None, f"Multi-object enter failed: {msg}"
     assert len(sess.target_names) == 3
 
-    # Box cutter tagged Zone A intersecting Wall & Pillar
-    ok, msg, c_box = apple_bite.add_box_cutter(ctx, location=(0.5, 0, 0), size=1.6, zone="A")
+    # Box cutter named ID-A_VIS-!B intersecting Wall & Pillar
+    ok, msg, c_box = apple_bite.add_box_cutter(ctx, location=(0.5, 0, 0), size=1.6, name="ID-A_VIS-!B")
     assert ok and c_box is not None, f"Box cutter failed: {msg}"
 
-    # Custom mesh cutter tagged Zone B intersecting Floor
+    # Custom mesh cutter keeps its own name intersecting Floor
     custom_mesh = _make_box("MyCustomCutter", location=(0, 0, -1.2), scale=(1.5, 1.5, 1.5))
-    ok, msg, added = apple_bite.add_custom_mesh_cutters(ctx, [custom_mesh], zone="B")
+    ok, msg, added = apple_bite.add_custom_mesh_cutters(ctx, [custom_mesh])
     assert ok and len(added) == 1, f"Custom mesh cutter failed: {msg}"
 
     ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
     assert ok, f"Apply failed: {msg}"
     names = [o.name for o in baked]
-    assert any("_FDST_ID-A" in n for n in names), f"Missing Zone A pieces in {names}"
-    assert any("_FDST_ID-B" in n for n in names), f"Missing Zone B pieces in {names}"
+    # Multi-target prefixes <orig>_<cutter_name> to prevent .001 collisions
+    assert any(n == "Building_Wall_ID-A_VIS-!B" for n in names), f"Missing multi-target Wall piece in {names}"
+    assert any(n == "Building_Floor_MyCustomCutter" for n in names), f"Missing Floor custom piece in {names}"
     assert any(n.endswith("_Cut") for n in names), f"Missing Cut main meshes in {names}"
 
 
 def test_3_apply_with_excluded_vault_and_blender52_attributes() -> None:
     _reset_scene()
     ctx = bpy.context
-    wall = _make_box("Concrete_Wall_FDST_ID-Z", location=(0, 0, 0), scale=(4, 0.5, 3))
+    wall = _make_box("Concrete_Wall", location=(0, 0, 0), scale=(4, 0.5, 3))
 
     ok, msg, sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok and sess is not None, f"Enter failed: {msg}"
@@ -100,7 +101,7 @@ def test_3_apply_with_excluded_vault_and_blender52_attributes() -> None:
     ctx.scene.fdt_settings.rough_strength = 0.05
     ctx.scene.fdt_settings.rough_voxel_size = 0.08
 
-    ok, msg, _cutter = apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.8, zone="C")
+    ok, msg, _cutter = apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.8, name="Corner_Rough")
     assert ok, f"Add cutter failed: {msg}"
 
     # Explicitly exclude AND hide Original Vault (reproducing the exact Red_Panda Apply bug!)
@@ -115,14 +116,14 @@ def test_3_apply_with_excluded_vault_and_blender52_attributes() -> None:
 
     ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
     assert ok, f"Apply with excluded vault failed: {msg}"
-    assert len(baked) >= 2, f"Expected both Cut main mesh and Zone C piece, got {len(baked)}"
+    assert len(baked) >= 2, f"Expected both Cut main mesh and Corner_Rough piece, got {len(baked)}"
 
     # Verify vault stays hidden after apply
     assert vault_col.hide_viewport is True, "Vault should remain hidden after Apply!"
 
     # Verify Blender 5.2 attributes: UVMap0, cut material, and freestyle_edge
-    piece = next((o for o in baked if "_FDST_ID-C" in o.name), None)
-    assert piece is not None, f"Zone C piece missing from {[o.name for o in baked]}"
+    piece = next((o for o in baked if o.name == "Corner_Rough"), None)
+    assert piece is not None, f"Corner_Rough piece missing from {[o.name for o in baked]}"
     mesh = piece.data
     assert len(mesh.polygons) > 0, "Baked piece has 0 polygons!"
     assert "UVMap0" in mesh.attributes or "UVMap0" in mesh.uv_layers, "UVMap0 missing on baked piece!"
@@ -179,7 +180,7 @@ def test_6_smart_step1_detection() -> None:
     ok, msg, sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok and sess is not None, msg
     sid = sess.session_id
-    ok, msg, _ = apple_bite.add_box_cutter(ctx, size=1.5, zone="A")
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, size=1.5)
     assert ok, msg
     ok, msg, baked = apple_bite.apply_session(ctx)
     assert ok and len(baked) >= 2, msg
@@ -194,10 +195,10 @@ def test_11_cut_further_on_already_applied_mesh() -> None:
     ctx = bpy.context
     wall = _make_box("MultiStage_Wall", location=(0, 0, 0), scale=(6, 0.5, 3))
 
-    # Stage 1: Cut Zone A and Apply
+    # Stage 1: Cut Pass 1 and Apply
     ok, msg, sess1 = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok and sess1 is not None, msg
-    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, zone="A")
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, name="Stage1_Left")
     assert ok, msg
     ok, msg, baked1 = apple_bite.apply_session(ctx)
     assert ok and len(baked1) == 2, msg
@@ -207,16 +208,16 @@ def test_11_cut_further_on_already_applied_mesh() -> None:
     info = apple_bite.detect_step1_action(ctx)
     assert info["mode"] == "BOTH" and info["session_id"] == sess1.session_id
 
-    # Stage 2: Cut further on the already-applied main_cut into Zone B!
+    # Stage 2: Cut further on the already-applied main_cut!
     ok, msg, sess2 = apple_bite.enter_session(ctx, target_objects=info["targets"])
     assert ok and sess2 is not None and sess2.session_id != sess1.session_id, msg
-    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, zone="B")
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Stage2_Right")
     assert ok, msg
     ok, msg, baked2 = apple_bite.apply_session(ctx)
-    assert ok and any("_FDST_ID-B" in o.name for o in baked2), f"Missing Zone B in {[o.name for o in baked2]}"
+    assert ok and any(o.name == "Stage2_Right" for o in baked2), f"Missing Stage2_Right in {[o.name for o in baked2]}"
 
 
-def test_7_cutter_spawns_at_building_center_with_zone_color() -> None:
+def test_7_cutter_spawns_at_building_center_with_brush_color() -> None:
     _reset_scene()
     ctx = bpy.context
     ctx.scene.cursor.location = Vector((0.0, 0.0, 0.0))
@@ -225,47 +226,48 @@ def test_7_cutter_spawns_at_building_center_with_zone_color() -> None:
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
 
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=None, size=1.6, zone="B")
+    blue = (0.20, 0.65, 1.00, 1.0)
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=None, size=1.6, color=blue)
     assert ok and cutter is not None, msg
     dist = (cutter.location - Vector((10.0, 5.0, 2.0))).length
     assert dist < 0.01, f"Expected cutter at building center (10,5,2), got {cutter.location}"
-    expected_b = apple_bite.get_zone_color("B")
-    assert abs(cutter.color[2] - expected_b[2]) < 0.01, f"Expected Zone B blue color, got {tuple(cutter.color)}"
+    assert abs(cutter.color[2] - blue[2]) < 0.01, f"Expected blue color, got {tuple(cutter.color)}"
 
 
-def test_8_cutter_list_mute_cycle_delete() -> None:
+def test_8_cutter_list_mute_rename_color_delete() -> None:
     _reset_scene()
     ctx = bpy.context
     wall = _make_box("Manage_Wall", location=(0, 0, 0), scale=(4, 0.5, 3))
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
 
-    ok, msg, c1 = apple_bite.add_box_cutter(ctx, size=1.5, zone="A")
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, size=1.5)
     assert ok and c1 is not None, msg
-    c1_name = c1.name
+    assert c1.name == "Cut_01", f"Expected default Cut_01, got {c1.name}"
 
-    # Cycle zone A -> B — cutter is renamed to carry the new zone letter
-    result = apple_bite.cycle_cutter_zone(ctx, c1_name)
-    assert result is not None and result[0] == "B", f"Expected zone B, got {result}"
-    assert "_ID-B_" in result[1], f"Expected cutter renamed with zone B, got {result[1]}"
-    c1_name = result[1]
+    # Free-form rename + repaint
+    ok, msg, new_name = apple_bite.rename_cutter(ctx, c1, "ID-B_VIS-!A")
+    assert ok and new_name == "ID-B_VIS-!A" and c1.name == "ID-B_VIS-!A", msg
+    green = (0.25, 0.88, 0.42, 1.0)
+    assert apple_bite.set_cutters_color(ctx, [c1], green) == 1
+    assert abs(c1.color[1] - green[1]) < 0.01
 
     # Mute cutter -> summary shows 0 active cutters, 1 muted
-    ok, is_muted = apple_bite.toggle_cutter_mute(ctx, c1_name)
+    ok, is_muted = apple_bite.toggle_cutter_mute(ctx, new_name)
     assert ok and is_muted is True
     summary = apple_bite.get_apply_preview_summary(ctx.scene)
     assert summary["active_cutters"] == 0 and summary["muted_cutters"] == 1, f"Bad summary: {summary}"
 
     # Unmute -> 1 active
-    ok, is_muted = apple_bite.toggle_cutter_mute(ctx, c1_name)
+    ok, is_muted = apple_bite.toggle_cutter_mute(ctx, new_name)
     assert ok and is_muted is False
     summary = apple_bite.get_apply_preview_summary(ctx.scene)
-    assert summary["active_cutters"] == 1 and summary["zone_counts"].get("B") == 1, f"Bad summary: {summary}"
+    assert summary["active_cutters"] == 1 and summary["piece_count"] == 1, f"Bad summary: {summary}"
 
     # Delete cutter -> 0 cutters left
-    ok, msg = apple_bite.delete_cutter(ctx, c1_name)
+    ok, msg = apple_bite.delete_cutter(ctx, new_name)
     assert ok, msg
-    assert c1_name not in bpy.data.objects
+    assert new_name not in bpy.data.objects
     assert len(session.load_session(ctx.scene).cutters) == 0
 
 
@@ -277,7 +279,7 @@ def test_9_reedit_after_apply_overwrites_final_cleanly() -> None:
     assert ok and sess is not None, msg
     sid = sess.session_id
 
-    ok, msg, _c1 = apple_bite.add_box_cutter(ctx, location=(-1.2, 0, 0), size=1.4, zone="A")
+    ok, msg, _c1 = apple_bite.add_box_cutter(ctx, location=(-1.2, 0, 0), size=1.4, name="Piece_Left")
     assert ok, msg
     ok, msg, baked1 = apple_bite.apply_session(ctx)
     assert ok and len(baked1) == 2, f"Expected 2 objects on first Apply, got {len(baked1)}"
@@ -289,11 +291,11 @@ def test_9_reedit_after_apply_overwrites_final_cleanly() -> None:
     assert cols["final"] is not None and cols["final"].hide_viewport is True, "Final col should hide during re-edit!"
     assert cols["vault"] is not None and cols["vault"].hide_viewport is True, "Vault col MUST stay hidden!"
 
-    # Add second cutter Zone B and re-Apply -> cleanly overwrites Final (3 objects, no duplicates!)
-    ok, msg, _c2 = apple_bite.add_box_cutter(ctx, location=(1.2, 0, 0), size=1.4, zone="B")
+    # Add second cutter and re-Apply -> cleanly overwrites Final (3 objects, no duplicates!)
+    ok, msg, _c2 = apple_bite.add_box_cutter(ctx, location=(1.2, 0, 0), size=1.4, name="Piece_Right")
     assert ok, msg
     ok, msg, baked2 = apple_bite.apply_session(ctx)
-    assert ok and len(baked2) == 3, f"Expected 3 objects (Cut + Zone A + Zone B), got {len(baked2)}"
+    assert ok and len(baked2) == 3, f"Expected 3 objects (Cut + Piece_Left + Piece_Right), got {len(baked2)}"
     final_col = bpy.data.collections.get(f"FDT_Final_{sid}")
     assert final_col is not None and final_col.hide_viewport is False
     assert len(final_col.objects) == 3, f"Old baked objects were not overwritten! Count={len(final_col.objects)}"
@@ -376,7 +378,7 @@ def test_10_panel_draw_renders_apply_button_without_errors() -> None:
     wall = _make_box("Panel_Wall", location=(0, 0, 0), scale=(4, 0.5, 3))
     ok, msg, _ = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
-    ok, msg, c1 = apple_bite.add_box_cutter(ctx, size=1.5, zone="A")
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, size=1.5)
     assert ok and c1 is not None, msg
     assert len(ctx.scene.fdt_settings.cutter_layer_items) == 1
     assert ctx.scene.fdt_settings.cutter_layer_items[0].name == c1.name
@@ -389,7 +391,7 @@ def test_10_panel_draw_renders_apply_button_without_errors() -> None:
     assert "fdt.applebite_exit" in mock_collapsed.operators, "Exit button was NOT drawn in N-Panel!"
     assert "fdt.applebite_cancel" in mock_collapsed.operators, "Cancel button was NOT drawn in N-Panel!"
     assert "FDT_PT_popover_settings" in mock_collapsed.popovers
-    assert "FDT_PT_popover_zones" in mock_collapsed.popovers
+    assert "FDT_PT_popover_palette" in mock_collapsed.popovers
     assert "FDT_PT_popover_output" in mock_collapsed.popovers
 
     # 3. Expanding Cutter Layers MUST render scrollable FDT_UL_cutter_layers UIList cleanly
@@ -406,28 +408,34 @@ def test_10_panel_draw_renders_apply_button_without_errors() -> None:
 def test_12_adjacent_box_cutter_overlap_no_sliver() -> None:
     _reset_scene()
     ctx = bpy.context
-    # 4m x 2m x 2m block split completely into 2 flush zones (Zone A + Zone B) -> 0 leftover main mesh!
+    # 4m x 2m x 2m block split completely into 2 flush cutters -> 0 leftover main mesh!
     wall = _make_box("Flush_Wall", location=(0.0, 0.0, 0.0), scale=(4.0, 2.0, 2.0))
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
 
-    # Place Cutter A covering left half (-1.0, 0, 0), width 2.2m (slightly overhanging outer wall)
-    ok, msg, c_a = apple_bite.add_box_cutter(ctx, location=(-1.05, 0.0, 0.0), size=2.2, zone="A")
+    # Place Cutter 1 covering left half (-1.05, 0, 0), width 2.2m
+    ok, msg, c_a = apple_bite.add_box_cutter(ctx, location=(-1.05, 0.0, 0.0), size=2.2, name="Half_Left")
     assert ok and c_a is not None, msg
 
-    # Add adjacent Cutter B along +X -> auto-overlaps by 0.05m and auto-advances to Zone B!
-    ok, msg, c_b = apple_bite.add_adjacent_box_cutter(ctx, direction="+X", overlap=0.05, auto_next_zone=True, size=2.2)
+    # Add adjacent Box along +X -> auto-overlaps by 0.05m and uses Active Brush Color!
+    blue = (0.20, 0.65, 1.00, 1.0)
+    from FullDestruc_Tool.props import set_active_color_silent
+
+    set_active_color_silent(ctx.scene.fdt_settings, blue)
+    ok, msg, c_b = apple_bite.add_adjacent_box_cutter(ctx, direction="+X", overlap=0.05, size=2.2)
     assert ok and c_b is not None, msg
-    assert c_b.get("fdt_cutter_zone") == "B", f"Expected auto-next Zone B, got {c_b.get('fdt_cutter_zone')}"
+    assert abs(c_b.color[2] - blue[2]) < 0.01, f"Expected Active Brush Color blue, got {tuple(c_b.color)}"
     dx = c_b.matrix_world.translation.x - c_a.matrix_world.translation.x
     assert abs(dx - (2.2 - 0.05)) < 0.01, f"Expected step 2.15m, got {dx}"
+    ok, msg, _ = apple_bite.rename_cutter(ctx, c_b, "Half_Right")
+    assert ok, msg
 
-    # Apply: because A and B overlap by 5cm and cover the full 4m wall, ZERO leftover _Cut sliver!
+    # Apply: because Left and Right overlap by 5cm and cover the full 4m wall, ZERO leftover _Cut sliver!
     ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
     assert ok, msg
-    names = [o.name for o in baked]
+    names = {o.name for o in baked}
     assert not any(n.endswith("_Cut") for n in names), f"Unexpected leftover sliver in {names}"
-    assert any("_FDST_ID-A" in n for n in names) and any("_FDST_ID-B" in n for n in names), f"Missing zones in {names}"
+    assert names == {"Half_Left", "Half_Right"}, f"Expected verbatim names, got {names}"
 
 
 def test_13_cutter_gear_gizmo_and_wheel_menu() -> None:
@@ -444,7 +452,7 @@ def test_13_cutter_gear_gizmo_and_wheel_menu() -> None:
 
     ok, msg, _ = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, size=1.5, zone="A")
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx, size=1.5)
     assert ok and cutter is not None, msg
 
     # Active object is now cutter -> Gear gizmo MUST poll True!
@@ -467,6 +475,7 @@ def test_13_cutter_gear_gizmo_and_wheel_menu() -> None:
     m.layout = mock_pie
     FDT_MT_cutter_wheel.draw(m, ctx)
     assert "fdt.applebite_pick_axis" in mock_pie.operators, "Wheel menu missing 3D axis picker!"
+    assert "fdt.cutter_name_color_popup" in mock_pie.operators, "Wheel menu missing Name/Color popup!"
 
 
 def test_14_custom_radial_wheel_hit_test_and_geometry() -> None:
@@ -495,27 +504,19 @@ def test_14_custom_radial_wheel_hit_test_and_geometry() -> None:
     assert len(hub_tris) == 24 * 3 and len(hub_ring) == 24
 
 
-def test_15_wheel_zone_subring_hit_test() -> None:
+def test_15_wheel_name_color_slice_hit_test() -> None:
     import math
     from FullDestruc_Tool.ui import wheel_menu
 
     cx, cy = 500.0, 400.0
-
-    # Verify ALL 26 Zones (A-M inner tier, N-Z outer tier) hit cleanly at their midpoint
-    tested = set()
-    for expected_zone, r_in, r_out, a0, a1 in wheel_menu._iter_sub_zone_cells():
-        r_mid = (r_in + r_out) * 0.5
-        amid = (a0 + a1) * 0.5
-        mx = cx + r_mid * math.cos(amid)
-        my = cy + r_mid * math.sin(amid)
-        hit = wheel_menu.hit_test_zone_subring(mx, my, cx, cy)
-        assert hit == expected_zone, f"Expected sub-ring zone {expected_zone}, got {hit}"
-        tested.add(hit)
-
-    assert len(tested) == 26, f"Expected all 26 A-Z zones, got {len(tested)}"
-
-    # Left side (180 deg) should NOT hit Zone sub-ring
-    assert wheel_menu.hit_test_zone_subring(cx - 170.0, cy, cx, cy) is None
+    a0, a1 = wheel_menu._slice_angles(wheel_menu.STYLE_SLICE_INDEX, len(wheel_menu.WHEEL_ITEMS))
+    r_mid = (wheel_menu.INNER_RADIUS + wheel_menu.OUTER_RADIUS) * 0.5
+    amid = (a0 + a1) * 0.5
+    mx = cx + r_mid * math.cos(amid)
+    my = cy + r_mid * math.sin(amid)
+    hit = wheel_menu.hit_test_wheel(mx, my, cx, cy)
+    assert hit == wheel_menu.STYLE_SLICE_INDEX
+    assert wheel_menu.WHEEL_ITEMS[hit].id == "name_color"
 
 
 def test_16_view_mode_wheel_hit_tests() -> None:
@@ -556,9 +557,9 @@ def test_17_per_cutter_rough_cut_independence() -> None:
     assert ok, msg
 
     # Add two cutters while global rough is OFF -> both start smooth
-    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.2, 0, 0), size=1.4, zone="A")
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.2, 0, 0), size=1.4)
     assert ok and c1 is not None, msg
-    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.2, 0, 0), size=1.4, zone="B")
+    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.2, 0, 0), size=1.4)
     assert ok and c2 is not None, msg
 
     assert c1.modifiers.get("FDT_RoughCutter") is None
@@ -576,88 +577,77 @@ def test_17_per_cutter_rough_cut_independence() -> None:
     assert c1.modifiers.get("FDT_RoughCutter") is None
 
 
-def test_18_scene_zone_registry_custom_tokens() -> None:
-    from FullDestruc_Tool.core import zone_registry
-
+def test_18_per_cutter_free_naming_and_outliner_f2_reconcile() -> None:
     _reset_scene()
     ctx = bpy.context
     scene = ctx.scene
+    wall = _make_box("Enfusion_Wall_LOD0", location=(0, 0, 0), scale=(6, 0.5, 3))
 
-    zones = zone_registry.load_zones(scene)
-    assert len(zones) == 26 and zones[0].key == "A"
-
-    ok, msg, key = zone_registry.create_zone("ID-A#B", "A", "ID", scene=scene)
-    assert ok, msg
-    zdef = zone_registry.find_zone(key, scene)
-    assert zdef is not None and zdef.token == "ID-A#B"
-    assert zdef.base == "A" and zdef.kind == "ID"
-    assert tuple(zdef.color) == apple_bite.ZONE_COLORS["A"]
-
-    labels = {k: token for k, token, _desc in zone_registry.iter_zone_items(scene)}
-    assert labels[key] == "ID-A#B"
-
-    ok_dup, _msg_dup, _ = zone_registry.create_zone("id-a#b", "B", "ID", scene=scene)
-    assert not ok_dup, "Token uniqueness must be case-insensitive"
-
-    ok_long, msg_long, _ = zone_registry.create_zone("X" * 41, "A", "ID", scene=scene)
-    assert not ok_long and "40" in msg_long
-
-    custom_color = (0.10, 0.20, 0.30, 1.0)
-    ok, msg = zone_registry.update_zone(key, token="ID-B#7", base="B", color=custom_color, scene=scene)
-    assert ok, msg
-    zdef = zone_registry.find_zone(key, scene)
-    assert zdef is not None and zdef.token == "ID-B#7" and zdef.base == "B"
-    assert tuple(zdef.color) == custom_color
-
-    ok, msg = zone_registry.update_zone(key, base="C", scene=scene)
-    assert ok, msg
-    zdef = zone_registry.find_zone(key, scene)
-    assert zdef is not None and tuple(zdef.color) == custom_color, "Changing base must not jump the color"
-
-    wall = _make_box("ZoneRegistryWall", location=(0, 0, 0), scale=(4, 0.5, 3))
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(0, 0, 1), size=1.2, zone=key)
-    assert ok and cutter is not None, msg
-    assert cutter.get(apple_bite.CUTTER_ZONE_PROP) == key
-    assert "ID-B#7" in cutter.name, cutter.name
 
-    ok_del, msg_del = zone_registry.delete_zone(key, scene)
-    assert not ok_del and "cutter" in msg_del
+    # 1. Default short names: Cut_01, Cut_02
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4)
+    assert ok and c1 is not None and c1.name == "Cut_01", (msg, c1.name if c1 else None)
+    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4)
+    assert ok and c2 is not None and c2.name == "Cut_02", (msg, c2.name if c2 else None)
 
-    assert zone_registry.resolve_zone("Q", scene).key == "Q"
-    assert zone_registry.resolve_zone("missing-key", scene).key == "A"
-    assert zone_registry.next_zone_key("Z", scene) == key
+    # 2. Free-form rename via UI property / API
+    apple_bite.safe_select_objects(ctx, [c1], active=c1)
+    scene.fdt_settings.selected_cutter_name = "ID-A_VIS-!B#C"
+    assert c1.name == "ID-A_VIS-!B#C"
+    assert scene.fdt_settings.selected_cutter_name == "ID-A_VIS-!B#C"
 
-    baked = apple_bite._format_zone_name("Wall", "ID-A#B")
-    assert baked.endswith("_FDST_ID-ID-A#B"), baked
+    # 3. Direct Outliner F2 rename simulation (raw c2.name mutation) -> reconciled via fdt_cutter_id!
+    c2.name = "ID-B_VIS-!A"
+    sess_loaded = session.load_session(scene)
+    assert sess_loaded is not None
+    assert {c.name for c in sess_loaded.cutters} == {"ID-A_VIS-!B#C", "ID-B_VIS-!A"}, [c.name for c in sess_loaded.cutters]
+    session.save_session(scene, sess_loaded)
 
-    assert apple_bite.set_cutters_zone(ctx, [cutter], "Z") == 1
-    assert "_ID-Z_" in cutter.name, f"Expected cutter renamed to Zone Z, got {cutter.name}"
-    cycled = apple_bite.cycle_cutter_zone(ctx, cutter.name)
-    assert cycled is not None and cycled[0] == key and "ID-B#7" in cycled[1]
-
-
-def test_19_builtin_zone_rename_survives_reload() -> None:
-    from FullDestruc_Tool.core import zone_registry
-
-    _reset_scene()
-    scene = bpy.context.scene
-    custom_color = (0.11, 0.22, 0.33, 1.0)
-
-    ok, msg = zone_registry.update_zone("A", token="ID-A#B", color=custom_color, scene=scene)
+    # 4. Single-target Apply -> exact verbatim names with ZERO .001 collisions!
+    ok, msg, baked = apple_bite.apply_session(ctx)
     assert ok, msg
-    reloaded = zone_registry.find_zone("A", scene)
-    assert reloaded is not None and reloaded.token == "ID-A#B"
-    assert reloaded.builtin is True and tuple(reloaded.color) == custom_color
-    assert zone_registry.resolve_zone("ID-A#B", scene).key == "A"
-    assert zone_registry.resolve_zone("not-a-zone", scene).key == "A"
+    names = {o.name for o in baked}
+    assert "ID-A_VIS-!B#C" in names, f"Expected exact name ID-A_VIS-!B#C, got {names}"
+    assert "ID-B_VIS-!A" in names, f"Expected exact name ID-B_VIS-!A, got {names}"
+    assert "Enfusion_Wall_LOD0_Cut" in names, f"Expected main cut mesh, got {names}"
 
-    ok_del, msg_del = zone_registry.delete_zone("A", scene)
-    assert not ok_del and "fallback" in msg_del
 
-    ok_dup, _msg_dup = zone_registry.update_zone("B", token="id-a#b", scene=scene)
-    assert not ok_dup, "Case-insensitive uniqueness must protect renamed built-ins"
+def test_19_reedit_and_pause_name_round_trip() -> None:
+    _reset_scene()
+    ctx = bpy.context
+    wall = _make_box("RoundTrip_Wall", location=(0, 0, 0), scale=(4, 0.5, 3))
+
+    ok, msg, sess = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and sess is not None, msg
+    sid = sess.session_id
+
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.4, name="ID-A_VIS-!B")
+    assert ok and c1 is not None, msg
+    ok, msg, baked1 = apple_bite.apply_session(ctx)
+    assert ok and any(o.name == "ID-A_VIS-!B" for o in baked1), [o.name for o in baked1]
+
+    # 1. Re-edit -> cutter recovers exact name 'ID-A_VIS-!B' (no .001!)
+    ok, msg, res = apple_bite.resume_session(ctx, sid)
+    assert ok and res is not None, msg
+    assert [c.name for c in res.cutters] == ["ID-A_VIS-!B"], [c.name for c in res.cutters]
+
+    # 2. Pause without Apply -> Final piece recovers exact name 'ID-A_VIS-!B' (no .001!)
+    ok, msg = apple_bite.exit_session(ctx)
+    assert ok, msg
+    final_col = bpy.data.collections.get(f"FDT_Final_{sid}")
+    assert final_col is not None and "ID-A_VIS-!B" in {o.name for o in final_col.objects}, [o.name for o in final_col.objects]
+
+    # 3. Re-edit again -> rename cutter to 'ID-X#Y' -> Apply -> Final piece is 'ID-X#Y'!
+    ok, msg, res2 = apple_bite.resume_session(ctx, sid)
+    assert ok and res2 is not None, msg
+    c_re = bpy.data.objects.get("ID-A_VIS-!B")
+    assert c_re is not None
+    ok, msg, _ = apple_bite.rename_cutter(ctx, c_re, "ID-X#Y")
+    assert ok, msg
+    ok, msg, baked2 = apple_bite.apply_session(ctx)
+    assert ok and "ID-X#Y" in {o.name for o in baked2}, [o.name for o in baked2]
 
 
 def test_20_edge_band_inward_rough_cut() -> None:
@@ -670,9 +660,9 @@ def test_20_edge_band_inward_rough_cut() -> None:
     assert ok, msg
 
     # Two independent 2x2x2 box cutters
-    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=2.0, zone="A")
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=2.0)
     assert ok and c1 is not None, msg
-    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=2.0, zone="B")
+    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=2.0)
     assert ok and c2 is not None, msg
 
     ok, r1 = apple_bite.toggle_cutter_rough(ctx, c1.name)
@@ -743,130 +733,95 @@ def test_20_edge_band_inward_rough_cut() -> None:
     assert c1.display_type == "BOUNDS", f"Expected BOUNDS when rough cutter is idle, got {c1.display_type}"
 
 
-def test_21_set_zone_renames_cutter_and_active_zone_dropdown() -> None:
-    from FullDestruc_Tool.core import zone_registry
-    from FullDestruc_Tool.props import set_active_zone_silent
+def test_21_painting_active_color_and_baked_object_color() -> None:
+    from FullDestruc_Tool.props import set_active_color_silent
 
     _reset_scene()
     ctx = bpy.context
     scene = ctx.scene
-
-    # Target already carries _FDST_ID-C_LOD0 so we verify _FDST_ID- is never mangled
-    wall = _make_box("PubVillage_E_2L01_V2_dst_FDST_ID-C_LOD0", location=(0, 0, 0), scale=(4, 0.5, 3))
+    wall = _make_box("Paint_Wall", location=(0, 0, 0), scale=(6, 0.5, 3))
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
 
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.5, zone="B")
-    assert ok and cutter is not None, msg
-    assert "_ID-B_" in cutter.name, f"Expected initial _ID-B_ name, got {cutter.name}"
+    orange = (1.00, 0.50, 0.12, 1.0)
+    blue = (0.20, 0.65, 1.00, 1.0)
+    pink = (1.00, 0.36, 0.68, 1.0)
 
-    # 1. set_cutters_zone (used by N-panel buttons, wheel, zone picker, Qt) renames cutter & working pieces
-    assert apple_bite.set_cutters_zone(ctx, [cutter], "A") == 1
-    assert cutter.get(apple_bite.CUTTER_ZONE_PROP) == "A"
-    assert "_ID-A_" in cutter.name and "_ID-B_" not in cutter.name, f"Cutter was not renamed: {cutter.name}"
-    assert "_ID-A_" in cutter.data.name, f"Cutter mesh data was not renamed: {cutter.data.name}"
-    sess_now = session.load_session(scene)
-    assert sess_now is not None and sess_now.cutters[0].name == cutter.name and sess_now.cutters[0].zone == "A"
+    # 1. Paint brush = Orange -> new cutter c1 gets Orange
+    set_active_color_silent(scene.fdt_settings, orange)
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, name="Orange_Cut")
+    assert ok and c1 is not None, msg
+    assert abs(c1.color[0] - orange[0]) < 0.01
 
-    pieces_col = sess_now.get_collections()["pieces"]
-    if pieces_col is not None:
-        for p in pieces_col.objects:
-            assert p.get(apple_bite.PIECE_ZONE_PROP) == "A"
-            assert "_FDST_ID-C_LOD0_ID-A_" in p.name, f"Piece name out of sync: {p.name}"
+    # 2. Switch brush to Blue (without repainting c1 when silent), then click c1 -> brush STAYS Blue!
+    set_active_color_silent(scene.fdt_settings, blue)
+    apple_bite.safe_select_objects(ctx, [c1], active=c1)
+    # Top strip shows selected cutter's Orange color while Active Brush Color stays Blue
+    assert abs(scene.fdt_settings.selected_cutter_color[0] - orange[0]) < 0.01
+    assert abs(scene.fdt_settings.active_cutter_color[2] - blue[2]) < 0.01
 
-    # 2. Out-of-sync name healing: cutter already tagged A but still named _ID-B_01
-    cutter.name = cutter.name.replace("_ID-A_", "_ID-B_")
-    sess_now.cutters[0].name = cutter.name
-    session.save_session(scene, sess_now)
-    assert apple_bite.set_cutters_zone(ctx, [cutter], "A") == 1
-    assert "_ID-A_" in cutter.name and "_ID-B_" not in cutter.name, f"Failed to heal stale name: {cutter.name}"
+    # 3. Adding a new box uses Active Brush Color (Blue), NOT the clicked Orange cutter!
+    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Blue_Cut")
+    assert ok and c2 is not None, msg
+    assert abs(c2.color[2] - blue[2]) < 0.01
 
-    # 3. active_zone dropdown updates selected cutter; set_active_zone_silent does NOT
-    apple_bite.safe_select_objects(ctx, [cutter], active=cutter)
-    scene.fdt_settings.active_zone = "D"
-    assert cutter.get(apple_bite.CUTTER_ZONE_PROP) == "D"
-    assert "_ID-D_" in cutter.name, f"active_zone dropdown did not rename selected cutter: {cutter.name}"
+    # 4. Explicitly painting selected_cutter_color -> Pink paints selected cutter AND sets Brush Color = Pink
+    apple_bite.safe_select_objects(ctx, [c2], active=c2)
+    scene.fdt_settings.selected_cutter_color = pink
+    assert abs(c2.color[0] - pink[0]) < 0.01 and abs(c2.color[2] - pink[2]) < 0.01
+    assert abs(scene.fdt_settings.active_cutter_color[2] - pink[2]) < 0.01
 
-    set_active_zone_silent(scene.fdt_settings, "E")
-    assert scene.fdt_settings.active_zone == "E"
-    assert cutter.get(apple_bite.CUTTER_ZONE_PROP) == "D" and "_ID-D_" in cutter.name
-
-    # 4. Renaming a zone token updates existing session cutters using that zone key
-    ok_z, msg_z, custom_key = zone_registry.create_zone("ID-A#B", "A", "ID", scene=scene)
-    assert ok_z, msg_z
-    assert apple_bite.set_cutters_zone(ctx, [cutter], custom_key) == 1
-    assert "_ID-ID-A#B_" in cutter.name, cutter.name
-
-    ok_u, msg_u = zone_registry.update_zone(custom_key, token="ID-A_VIS-A#B", scene=scene)
-    assert ok_u, msg_u
-    assert apple_bite.sync_zone_visuals_and_names(ctx, custom_key) == 1
-    assert "_ID-ID-A_VIS-A#B_" in cutter.name, f"Zone rename did not update cutter name: {cutter.name}"
-
-    # 5. Custom mesh cutters without _ID- keep their user-given name
-    custom_mesh = _make_box("MyCustomCutter", location=(1.2, 0, 0), scale=(1.0, 1.0, 1.0))
-    ok_c, msg_c, added = apple_bite.add_custom_mesh_cutters(ctx, [custom_mesh], zone="B")
-    assert ok_c and len(added) == 1, msg_c
-    assert apple_bite.set_cutters_zone(ctx, [custom_mesh], "A") == 1
-    assert custom_mesh.name == "MyCustomCutter" and custom_mesh.get(apple_bite.CUTTER_ZONE_PROP) == "A"
+    # 5. Apply -> baked Final pieces inherit Object.color from their cutters!
+    ok, msg, baked = apple_bite.apply_session(ctx)
+    assert ok, msg
+    p_orange = next((o for o in baked if o.name == "Orange_Cut"), None)
+    p_pink = next((o for o in baked if o.name == "Blue_Cut"), None)
+    assert p_orange is not None and abs(p_orange.color[0] - orange[0]) < 0.01 and abs(p_orange.color[1] - orange[1]) < 0.01
+    assert p_pink is not None and abs(p_pink.color[0] - pink[0]) < 0.01 and abs(p_pink.color[2] - pink[2]) < 0.01
 
 
-def test_22_user_driven_rename_tool() -> None:
-    from FullDestruc_Tool.core import rename_tool
-    from FullDestruc_Tool.ui.panel_n import FDT_PT_main_panel
+def test_22_piece_only_filter_and_legacy_zone_fallback() -> None:
+    from FullDestruc_Tool.core import gpu_preview
 
     _reset_scene()
     ctx = bpy.context
     scene = ctx.scene
-
-    # 1. FULL mode: single object direct rename + mesh sync
-    m1 = _make_box("TempCube", location=(0, 0, 0))
-    ok, msg, pairs = rename_tool.rename_objects(ctx, [m1], mode="FULL", text="CustomWall_Main", sync_mesh_data=True)
-    assert ok and m1.name == "CustomWall_Main" and m1.data.name == "CustomWall_Main_Mesh", (msg, pairs)
-
-    # 2. FULL mode: multiple objects auto-numbered _01, _02
-    m2 = _make_box("AlphaBox", location=(2, 0, 0))
-    m3 = _make_box("BetaBox", location=(4, 0, 0))
-    ok, msg, _ = rename_tool.rename_objects(ctx, [m3, m2], mode="FULL", text="PillarPart", auto_number=True, start_index=1)
-    assert ok and m2.name == "PillarPart_01" and m3.name == "PillarPart_02", (msg, m2.name, m3.name)
-
-    # 3. TAG mode: replaces ID freely without touching Zone Registry
-    baked_like = _make_box("PubVillage_E_2L01_V2_dst_FDST_ID-C_LOD0", location=(6, 0, 0))
-    ok, msg, _ = rename_tool.rename_objects(ctx, [baked_like], mode="TAG", text="A#Custom99")
-    assert ok and baked_like.name == "PubVillage_E_2L01_V2_dst_FDST_ID-A#Custom99_LOD0", (msg, baked_like.name)
-
-    # 4. Cutter inside active Apple Bite session: rename keeps session & pieces synced without changing zone
-    wall = _make_box("RenameSessionWall", location=(0, 5, 0), scale=(4, 0.5, 3))
+    wall = _make_box("Filter_Wall", location=(0, 0, 0), scale=(6, 0.5, 3))
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
-    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(0, 5, 0), size=1.5, zone="B")
-    assert ok and cutter is not None, msg
 
-    ok, msg, _ = rename_tool.rename_objects(ctx, [cutter], mode="TAG", text="FreeID")
-    assert ok and "_ID-FreeID_" in cutter.name, (msg, cutter.name)
-    assert cutter.get(apple_bite.CUTTER_ZONE_PROP) == "B", "Manual rename must NOT change fdt_cutter_zone"
-    sess_after = session.load_session(scene)
-    assert sess_after is not None and sess_after.cutters[0].name == cutter.name and sess_after.cutters[0].zone == "B"
+    ok, msg, c1 = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, name="Cut_Left")
+    assert ok and c1 is not None, msg
+    ok, msg, c2 = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Cut_Right")
+    assert ok and c2 is not None, msg
 
-    # Also test full free-form rename on cutter
-    ok, msg, _ = rename_tool.rename_objects(ctx, [cutter], mode="FULL", text="MyManualCutter")
-    assert ok and cutter.name == "MyManualCutter", (msg, cutter.name)
-    sess_after2 = session.load_session(scene)
-    assert sess_after2 is not None and sess_after2.cutters[0].name == "MyManualCutter"
+    # 1. Piece Only filters directly by selected cutter name(s)
+    apple_bite.safe_select_objects(ctx, [c1], active=c1)
+    assert gpu_preview.get_selected_cutter_names() == {"Cut_Left"}
+    apple_bite.safe_select_objects(ctx, [c1, c2], active=c2)
+    assert gpu_preview.get_selected_cutter_names() == {"Cut_Left", "Cut_Right"}
 
-    # 5. Output popover renders fdt.rename_popup cleanly (separated from Zone controls)
-    from FullDestruc_Tool.ui.panel_n import FDT_PT_popover_output
-
-    class _DummyPopover:
-        pass
-
-    pop = _DummyPopover()
-    mock_layout = _MockUILayout()
-    pop.layout = mock_layout
-    FDT_PT_popover_output.draw(pop, ctx)
-    assert "fdt.rename_popup" in mock_layout.operators, "Rename popup button was not drawn in Output Popover!"
+    # 2. Legacy session JSON with 'zone': 'B' and NO 'color'/'cid' maps cleanly to Sky Blue fallback
+    legacy_dict = {
+        "session_id": "Legacy_1",
+        "root_col_name": "FDT_Pass_Legacy_1",
+        "vault_col_name": "FDT_Vault_Legacy_1",
+        "cutters_col_name": "FDT_Cutters_Legacy_1",
+        "results_col_name": "FDT_Results_Legacy_1",
+        "pieces_col_name": "FDT_Pieces_Legacy_1",
+        "target_names": ["Wall"],
+        "cutters": [{"name": "Cutter_Legacy_ID-B_01", "zone": "B", "muted": False, "rough": False}],
+    }
+    parsed = session.AppleBiteSession.from_dict(legacy_dict)
+    assert len(parsed.cutters) == 1
+    expected_blue = session.legacy_zone_to_color("B")
+    assert parsed.cutters[0].color == expected_blue
+    assert parsed.cutters[0].label == "Cutter_Legacy_ID-B_01"
 
 
 def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
+    from FullDestruc_Tool.props import set_active_color_silent
+
     _reset_scene()
     ctx = bpy.context
     scene = ctx.scene
@@ -884,12 +839,14 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     cyl_obj = bpy.data.objects.new("CylCutter", cyl_mesh)
     cyl_obj.location = Vector((-1.5, 0.0, 0.0))
     scene.collection.objects.link(cyl_obj)
-    ok, msg, added = apple_bite.add_custom_mesh_cutters(ctx, [cyl_obj], zone="A")
+    ok, msg, added = apple_bite.add_custom_mesh_cutters(ctx, [cyl_obj])
     assert ok and len(added) == 1, msg
     assert len(cyl_obj.data.vertices) > 8
 
     # Next Box from a custom/drawn cutter MUST spawn a standard uniform Cube (8v/6f, settings.cutter_size)!
-    ok, msg, next_box = apple_bite.add_adjacent_box_cutter(ctx, direction="+X", overlap=0.05, auto_next_zone=True)
+    blue = (0.20, 0.65, 1.00, 1.0)
+    set_active_color_silent(scene.fdt_settings, blue)
+    ok, msg, next_box = apple_bite.add_adjacent_box_cutter(ctx, direction="+X", overlap=0.05)
     assert ok and next_box is not None, msg
     assert len(next_box.data.vertices) == 8 and len(next_box.data.polygons) == 6, (
         f"Next Box should be a pure 8v/6f cube, got {len(next_box.data.vertices)}v/{len(next_box.data.polygons)}f"
@@ -898,7 +855,7 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     assert all(abs(d - expected_sz) < 0.01 for d in next_box.dimensions), (
         f"Next Box should be a uniform {expected_sz}m cube, got {tuple(next_box.dimensions)}"
     )
-    assert next_box.get(apple_bite.CUTTER_ZONE_PROP) == "B"
+    assert abs(next_box.color[2] - blue[2]) < 0.01
 
     # 2. Ctrl+D operator core (duplicate_selected_cutters): independent mesh, sequential name, registered in session
     apple_bite.safe_select_objects(ctx, [next_box], active=next_box)
@@ -906,7 +863,7 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     assert ok and len(dups) == 1, msg
     dup = dups[0]
     assert dup.data is not next_box.data, "Duplicated cutter must have its own independent mesh data!"
-    assert dup.get(apple_bite.CUTTER_ZONE_PROP) == "B"
+    assert abs(dup.color[2] - blue[2]) < 0.01
     dup.location.x += 1.8
 
     sess_now = session.load_session(scene)
@@ -919,7 +876,7 @@ def test_23_next_box_spawns_cube_and_duplicate_cutter() -> None:
     raw_copy.matrix_world = next_box.matrix_world.copy()
     raw_copy.location.x -= 3.5
     raw_copy[apple_bite.CUTTER_PROP] = True
-    raw_copy[apple_bite.CUTTER_ZONE_PROP] = "C"
+    raw_copy[apple_bite.CUTTER_COLOR_PROP] = [0.25, 0.88, 0.42, 1.0]
     raw_copy[apple_bite.OBJ_SESSION_ID_PROP] = sess_now.session_id
     cutters_col.objects.link(raw_copy)
 
@@ -1026,7 +983,7 @@ def test_25_unified_collection_hierarchy_and_ephemeral_active() -> None:
     hist_lc = vault.find_layer_collection(ctx.view_layer, hist_root)
     assert hist_lc is not None and hist_lc.exclude is True
 
-    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, zone="A")
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(-1.5, 0, 0), size=1.4, name="Pass1_Cut")
     assert ok, msg
     ok, msg, baked1 = apple_bite.apply_session(ctx)
     assert ok and len(baked1) == 2, msg
@@ -1049,12 +1006,12 @@ def test_25_unified_collection_hierarchy_and_ephemeral_active() -> None:
     assert sess2.pass_index == 2
     assert sess2.final_col_name == sess1.final_col_name
 
-    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, zone="B")
+    ok, msg, _ = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Pass2_Cut")
     assert ok, msg
     ok, msg, baked2 = apple_bite.apply_session(ctx)
     assert ok and len(baked2) == 2, msg
 
-    # Still ONLY ONE FDT_Final_<Root> collection containing Pass 1's Zone A + Pass 2's 2 pieces (= 3 total)!
+    # Still ONLY ONE FDT_Final_<Root> collection containing Pass 1's Piece + Pass 2's 2 pieces (= 3 total)!
     final_cols = [c.name for c in bpy.data.collections if c.name.startswith("FDT_Final_")]
     assert final_cols == [f"FDT_Final_{sess1.session_id}"], f"Expected single Final col, got {final_cols}"
     final_col = bpy.data.collections[final_cols[0]]
@@ -1080,28 +1037,28 @@ def test_26_undo_pass_step_back_and_earlier_reedit_rollback() -> None:
     # Pass 1 -> Pass 2 -> Pass 3
     ok, _, s1 = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok and s1 is not None
-    apple_bite.add_box_cutter(ctx, location=(-2.5, 0, 0), size=1.2, zone="A")
+    apple_bite.add_box_cutter(ctx, location=(-2.5, 0, 0), size=1.2, name="Cut_P1")
     ok, _, b1 = apple_bite.apply_session(ctx)
     assert ok and len(b1) == 2
 
     cut1 = next(o for o in b1 if o.name.endswith("_Cut"))
     ok, _, s2 = apple_bite.enter_session(ctx, target_objects=[cut1])
     assert ok and s2 is not None
-    apple_bite.add_box_cutter(ctx, location=(0.0, 0, 0), size=1.2, zone="B")
+    apple_bite.add_box_cutter(ctx, location=(0.0, 0, 0), size=1.2, name="Cut_P2")
     ok, _, b2 = apple_bite.apply_session(ctx)
     assert ok and len(b2) == 2
 
     cut2 = next(o for o in b2 if o.name.endswith("_Cut"))
     ok, _, s3 = apple_bite.enter_session(ctx, target_objects=[cut2])
     assert ok and s3 is not None
-    apple_bite.add_box_cutter(ctx, location=(2.5, 0, 0), size=1.2, zone="C")
+    apple_bite.add_box_cutter(ctx, location=(2.5, 0, 0), size=1.2, name="Cut_P3")
     ok, _, b3 = apple_bite.apply_session(ctx)
     assert ok and len(b3) == 2
 
     final_col = bpy.data.collections[f"FDT_Final_{s1.session_id}"]
-    assert len(final_col.objects) == 4  # Zone A + Zone B + Zone C + Cut3
+    assert len(final_col.objects) == 4  # Cut_P1 + Cut_P2 + Cut_P3 + Cut3
 
-    # Step back Pass 3 only -> Cut2 returns to FDT_Final, leaving 3 pieces (Zone A, Zone B, Cut2)
+    # Step back Pass 3 only -> Cut2 returns to FDT_Final, leaving 3 pieces
     ok, msg, restored3 = apple_bite.undo_pass(ctx, s3.session_id)
     assert ok and len(restored3) == 1, msg
     assert restored3[0].name in final_col.objects
@@ -1130,7 +1087,7 @@ def test_27_freeze_family_keeps_final_and_clears_history() -> None:
 
     ok, _, s1 = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok and s1 is not None
-    apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.4, zone="A")
+    apple_bite.add_box_cutter(ctx, location=(0, 0, 0), size=1.4)
     ok, _, b1 = apple_bite.apply_session(ctx)
     assert ok and len(b1) == 2
     baked_names = {o.name for o in b1}
@@ -1183,7 +1140,7 @@ def test_28_migrate_legacy_collections_to_new_structure() -> None:
         pieces_col_name=p1_col.name,
         final_col_name=fin1.name,
         target_names=[orig.name],
-        cutters=[session.CutterEntry(name=c1.name, zone="A")],
+        cutters=[session.CutterEntry(name=c1.name, color=session.legacy_zone_to_color("A"))],
     )
     bite1[session.SESSION_COL_META_PROP] = json.dumps(s1.to_dict())
 
@@ -1213,7 +1170,7 @@ def test_28_migrate_legacy_collections_to_new_structure() -> None:
         pieces_col_name=p2_col.name,
         final_col_name=fin2.name,
         target_names=[p1_zoneA.name],
-        cutters=[session.CutterEntry(name=c2.name, zone="B")],
+        cutters=[session.CutterEntry(name=c2.name, color=session.legacy_zone_to_color("B"))],
     )
     bite2[session.SESSION_COL_META_PROP] = json.dumps(s2.to_dict())
 
@@ -1242,27 +1199,27 @@ def test_28_migrate_legacy_collections_to_new_structure() -> None:
 
 ALL_TESTS = [
     test_1_enter_exit_cancel_lifecycle,
-    test_2_multi_object_cutting_and_zone_tagging,
+    test_2_multi_object_cutting_and_cutter_naming,
     test_3_apply_with_excluded_vault_and_blender52_attributes,
     test_4_protected_vault_shield,
     test_5_registration_reload_and_pyside_check,
     test_6_smart_step1_detection,
-    test_7_cutter_spawns_at_building_center_with_zone_color,
-    test_8_cutter_list_mute_cycle_delete,
+    test_7_cutter_spawns_at_building_center_with_brush_color,
+    test_8_cutter_list_mute_rename_color_delete,
     test_9_reedit_after_apply_overwrites_final_cleanly,
     test_10_panel_draw_renders_apply_button_without_errors,
     test_11_cut_further_on_already_applied_mesh,
     test_12_adjacent_box_cutter_overlap_no_sliver,
     test_13_cutter_gear_gizmo_and_wheel_menu,
     test_14_custom_radial_wheel_hit_test_and_geometry,
-    test_15_wheel_zone_subring_hit_test,
+    test_15_wheel_name_color_slice_hit_test,
     test_16_view_mode_wheel_hit_tests,
     test_17_per_cutter_rough_cut_independence,
-    test_18_scene_zone_registry_custom_tokens,
-    test_19_builtin_zone_rename_survives_reload,
+    test_18_per_cutter_free_naming_and_outliner_f2_reconcile,
+    test_19_reedit_and_pause_name_round_trip,
     test_20_edge_band_inward_rough_cut,
-    test_21_set_zone_renames_cutter_and_active_zone_dropdown,
-    test_22_user_driven_rename_tool,
+    test_21_painting_active_color_and_baked_object_color,
+    test_22_piece_only_filter_and_legacy_zone_fallback,
     test_23_next_box_spawns_cube_and_duplicate_cutter,
     test_24_reedit_performance_no_quadratic_lag_and_single_submit,
     test_25_unified_collection_hierarchy_and_ephemeral_active,

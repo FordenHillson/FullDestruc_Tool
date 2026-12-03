@@ -1,4 +1,4 @@
-"""FullDestruc_Tool — Fast boolean cutting & building zone manager for Blender 5.2+."""
+"""FullDestruc_Tool — Fast boolean cutting & destruction workflow for Blender 5.2+."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ bl_info = {
     "version": (0, 1, 0),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar (N-Panel) > FullDestruc | Alt+Shift+Q | PySide6 Window",
-    "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, and building zone workflow",
+    "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, and concrete rebar workflow",
     "category": "Object",
 }
 
@@ -20,7 +20,6 @@ from . import ops, preferences, props, ui
 
 _RELOAD_ORDER = (
     "core.zone_shield",
-    "core.zone_registry",
     "core.vault",
     "core.session",
     "core.geonodes",
@@ -43,7 +42,6 @@ _RELOAD_ORDER = (
     "props",
     "ops.material_picker",
     "ops.apple_bite_ops",
-    "ops.zone_ops",
     "ops.rebar_ops",
     "ops",
     "ui.cutter_gizmo",

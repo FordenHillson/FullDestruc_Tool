@@ -1,4 +1,4 @@
-"""Apple Bite v2.1 core engine (guided flow, multi-object, zone colors, mute/delete, re-edit).
+"""Apple Bite v2.1 core engine (guided flow, multi-object, per-cutter name & color, mute/delete, re-edit).
 
 Zero UI code here — called by N-Panel, Floating Menu, PySide6 Window, and automated tests.
 """
@@ -13,7 +13,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import live_sync, profiler, rust_bridge, zone_registry
+from . import live_sync, profiler, rust_bridge
 from .geonodes import (
     ORIG_ATTR_NAME,
     ensure_cut_face_uv_group,
@@ -23,10 +23,16 @@ from .geonodes import (
 )
 from .session import (
     ACTIVE_ROOT_NAME,
+    CUTTER_COLOR_PALETTE,
+    CUTTER_COLOR_PROP,
+    CUTTER_ID_PROP,
+    CUTTER_LABEL_PROP,
+    DEFAULT_CUTTER_COLOR,
     HISTORY_GROUP_PREFIX,
     HISTORY_ROOT_NAME,
     LEGACY_BITE_PREFIX,
     OBJ_SESSION_ID_PROP,
+    PARKED_CUTTER_PREFIX,
     PASS_COL_PREFIX,
     SESSION_COL_META_PROP,
     AppleBiteSession,
@@ -37,11 +43,14 @@ from .session import (
     get_cut_history_tree,
     get_descendant_sessions,
     has_legacy_sessions,
+    legacy_zone_to_color,
     list_cut_families,
     load_all_stored_sessions,
     load_session,
     load_session_readonly,
     load_stored_session_by_id,
+    new_cutter_id,
+    normalize_rgba,
     save_session,
 )
 from .vault import (
@@ -61,31 +70,88 @@ from .zone_shield import is_protected_object
 BITE_ROOT_PREFIX = "FDT_Bite_"
 FINAL_ROOT_PREFIX = "FDT_Final_"
 CUTTER_PROP = "fdt_is_cutter"
-CUTTER_ZONE_PROP = "fdt_cutter_zone"
 CUTTER_ROUGH_PROP = "fdt_cutter_rough"
 RESULT_SOURCE_PROP = "fdt_source_name"
-PIECE_ZONE_PROP = "fdt_piece_zone"
+PIECE_COLOR_PROP = "fdt_piece_color"
+STASHED_NAME_PROP = "fdt_stashed_name"
 MAX_BLENDER_NAME = 63
 
-# Custom zone tokens may contain '#', '-' and '_' (e.g. _FDST_ID-ID-A#B).
-_FDST_ID_RE = re.compile(r"_FDST_ID-[A-Za-z0-9_#-]+")
-
-# Palette lives in the registry module; keep the old name for existing callers.
-ZONE_COLORS = zone_registry.BASE_COLORS
+COLOR_PALETTE = CUTTER_COLOR_PALETTE
 
 
-def get_zone_color(zone: str) -> tuple[float, float, float, float]:
-    """Return the registered RGBA color for a zone key (or a legacy zone letter)."""
-    return zone_registry.zone_color(zone, getattr(bpy.context, "scene", None))
+def get_active_brush_color(scene: bpy.types.Scene | None = None) -> tuple[float, float, float, float]:
+    """Return the Scene's active painting brush RGBA color for newly created cutters."""
+    sc = scene if scene is not None else getattr(bpy.context, "scene", None)
+    settings = _get_settings(sc) if sc is not None else None
+    raw = getattr(settings, "active_cutter_color", None) if settings is not None else None
+    return normalize_rgba(raw, fallback=DEFAULT_CUTTER_COLOR)
 
 
-def _resolve_zone_id(scene: bpy.types.Scene | None, zone: str | None) -> str:
-    """Map a requested zone/token/legacy letter onto a valid registry key."""
-    raw = zone if zone else None
-    if raw is None:
-        settings = _get_settings(scene)
-        raw = settings.active_zone if settings else "A"
-    return zone_registry.resolve_zone(raw, scene).key
+def get_cutter_color(
+    cutter: bpy.types.Object | None,
+    entry: CutterEntry | None = None,
+) -> tuple[float, float, float, float]:
+    """Return the stored RGBA color for a cutter (with fallback for legacy zone-tagged objects)."""
+    fallback = normalize_rgba(entry.color) if entry is not None else DEFAULT_CUTTER_COLOR
+    if cutter is None:
+        return fallback
+    raw = cutter.get(CUTTER_COLOR_PROP)
+    if raw is not None:
+        return normalize_rgba(raw, fallback=fallback)
+    legacy_z = cutter.get("fdt_cutter_zone")
+    if legacy_z is not None:
+        return legacy_zone_to_color(legacy_z)
+    return fallback
+
+
+def _assign_cutter_color(cutter: bpy.types.Object, rgba: tuple[float, float, float, float]) -> None:
+    col = normalize_rgba(rgba)
+    cutter[CUTTER_COLOR_PROP] = [col[0], col[1], col[2], 1.0]
+
+
+def get_selected_session_cutters(
+    context: bpy.types.Context | None,
+    session: AppleBiteSession | None = None,
+) -> list[bpy.types.Object]:
+    """Return currently selected (or active) cutter objects belonging to the active session."""
+    if context is None:
+        return []
+    sess = session if session is not None else load_session_readonly(getattr(context, "scene", None))
+    known = {c.name for c in sess.cutters} if sess is not None else None
+    result: list[bpy.types.Object] = []
+    seen: set[bpy.types.Object] = set()
+    for obj in list(getattr(context, "selected_objects", ()) or ()):
+        if obj is None or obj in seen or not bool(obj.get(CUTTER_PROP, False)):
+            continue
+        if known is not None and obj.name not in known:
+            continue
+        seen.add(obj)
+        result.append(obj)
+    active = getattr(context, "active_object", None)
+    if active is not None and active not in seen and bool(active.get(CUTTER_PROP, False)):
+        if known is None or active.name in known:
+            result.insert(0, active)
+    return result
+
+
+def get_active_session_cutter(
+    context: bpy.types.Context | None,
+    session: AppleBiteSession | None = None,
+) -> bpy.types.Object | None:
+    """Return the active cutter object if selected/active in the session, else None."""
+    if context is None:
+        return None
+    sess = session if session is not None else load_session_readonly(getattr(context, "scene", None))
+    known = {c.name for c in sess.cutters} if sess is not None else None
+    active = getattr(context, "active_object", None)
+    if active is not None and bool(active.get(CUTTER_PROP, False)):
+        if known is None or active.name in known:
+            return active
+    for obj in getattr(context, "selected_objects", ()) or ():
+        if obj is not None and bool(obj.get(CUTTER_PROP, False)):
+            if known is None or obj.name in known:
+                return obj
+    return None
 
 
 _ROUGH_WIRE_PREVIEW_UNTIL: dict[str, float] = {}
@@ -151,18 +217,18 @@ def flash_rough_wire_preview(cutter_name: str | None = None, duration: float = 1
 
 def apply_cutter_visuals(
     cutter: bpy.types.Object,
-    zone: str,
+    color: tuple[float, float, float, float] | None = None,
     muted: bool = False,
     is_rough: bool | None = None,
 ) -> None:
-    """Style a cutter matching its Zone ID; hide noisy black rough wireframe when idle."""
+    """Style a cutter with its RGBA color; hide noisy black rough wireframe when idle."""
     rough_flag = bool(cutter.get(CUTTER_ROUGH_PROP, False)) if is_rough is None else bool(is_rough)
     want_disp = "WIRE" if is_rough_wire_visible(cutter, rough_flag) else "BOUNDS"
     if cutter.display_type != want_disp:
         cutter.display_type = want_disp
     cutter.show_in_front = cutter.mode == "EDIT"
     cutter.hide_render = True
-    r, g, b, _ = get_zone_color(zone)
+    r, g, b, _ = normalize_rgba(color, fallback=get_cutter_color(cutter))
     if muted:
         cutter.color = (0.45, 0.45, 0.45, 0.45)
     else:
@@ -174,65 +240,93 @@ def _sanitize_id(name: str) -> str:
     return clean[:24] or "Session"
 
 
-def _strip_existing_fdst_id(name: str) -> str:
-    return _FDST_ID_RE.sub("", name)
+def _next_default_cutter_name(session: AppleBiteSession) -> str:
+    """Return the next clean short cutter name: Cut_01, Cut_02, ... (never colliding)."""
+    existing = set(bpy.data.objects.keys()) | {c.name for c in session.cutters} | {c.label for c in session.cutters}
+    idx = 1
+    while f"Cut_{idx:02d}" in existing:
+        idx += 1
+    return f"Cut_{idx:02d}"
 
 
-def _safe_zone_token(value: str) -> str:
-    """Keep '#', '-' and '_' in generated names; replace everything else."""
-    return re.sub(r"[^A-Za-z0-9_#-]+", "_", str(value or "A").strip())[:MAX_BLENDER_NAME] or "A"
+def _park_session_cutters(session: AppleBiteSession) -> None:
+    """Rename session cutters to internal ``_FDT_Cutter_<cid>`` names before baking/parking.
 
-
-_ID_TAG_WITH_IDX_RE = re.compile(r"(?<!_FDST)_ID-(.+?)(_\d+(?:\.\d+)?)$")
-_ID_TAG_TRUNC_RE = re.compile(r"(?<!_FDST)_ID-(.+)$")
-
-
-def _zone_name_token(zone: str, scene: bpy.types.Scene | None = None) -> str:
-    """Resolve a stored zone key to its editable token for object naming."""
-    return _safe_zone_token(zone_registry.resolve_zone(zone, scene).token)
-
-
-def _replace_id_token_in_name(old_name: str, new_token: str) -> str:
-    """Replace the embedded ``_ID-<token>`` segment in a cutter or working-piece name.
-
-    Preserves trailing numeric indices (e.g. ``_10``) and ignores ``_FDST_ID-``
-    segments inherited from original target object names.  Custom names without
-    an ``_ID-`` tag are returned unchanged.
+    Frees the exact user-chosen names in ``bpy.data.objects`` so baked Final pieces never get ``.001``.
     """
-    token = _safe_zone_token(new_token)
-    m = _ID_TAG_WITH_IDX_RE.search(old_name)
-    if m is not None:
-        if m.group(1) == token:
-            return old_name
-        prefix = old_name[: m.start()]
-        suffix = re.sub(r"\.\d+$", "", m.group(2))
-        tag = f"_ID-{token}"
-        max_prefix = max(0, MAX_BLENDER_NAME - len(tag) - len(suffix))
-        if len(prefix) > max_prefix:
-            prefix = prefix[:max_prefix]
-        return f"{prefix}{tag}{suffix}"[:MAX_BLENDER_NAME]
-
-    m_trunc = _ID_TAG_TRUNC_RE.search(old_name)
-    if m_trunc is not None:
-        if m_trunc.group(1) == token:
-            return old_name
-        prefix = old_name[: m_trunc.start()]
-        tag = f"_ID-{token}"
-        max_prefix = max(0, MAX_BLENDER_NAME - len(tag))
-        if len(prefix) > max_prefix:
-            prefix = prefix[:max_prefix]
-        return f"{prefix}{tag}"[:MAX_BLENDER_NAME]
-
-    return old_name
+    for entry in session.cutters:
+        obj = bpy.data.objects.get(entry.name)
+        if obj is None:
+            continue
+        if not entry.cid:
+            entry.cid = str(obj.get(CUTTER_ID_PROP, "") or "") or new_cutter_id()
+            obj[CUTTER_ID_PROP] = entry.cid
+        user_name = entry.label or obj.name
+        if not obj.name.startswith(PARKED_CUTTER_PREFIX):
+            user_name = obj.name
+            entry.label = user_name
+            obj[CUTTER_LABEL_PROP] = user_name
+        parked_name = f"{PARKED_CUTTER_PREFIX}{entry.cid}"[:MAX_BLENDER_NAME]
+        if obj.name != parked_name:
+            old_name = obj.name
+            obj.name = parked_name
+            if old_name in _ROUGH_WIRE_PREVIEW_UNTIL:
+                _ROUGH_WIRE_PREVIEW_UNTIL[obj.name] = _ROUGH_WIRE_PREVIEW_UNTIL.pop(old_name)
+        entry.name = obj.name
 
 
-def _format_zone_name(base_name: str, zone: str) -> str:
-    clean = _strip_existing_fdst_id(base_name)
-    token = _safe_zone_token(zone)
-    prefix = "_FDST_ID-"
-    suffix = f"{prefix}{token}"[:MAX_BLENDER_NAME]
-    max_base = max(0, MAX_BLENDER_NAME - len(suffix))
-    return f"{clean[:max_base]}{suffix}"
+def _unpark_session_cutters(session: AppleBiteSession) -> None:
+    """Restore parked ``_FDT_Cutter_<cid>`` objects back to their exact user-chosen names on Re-edit."""
+    for entry in session.cutters:
+        obj = bpy.data.objects.get(entry.name)
+        if obj is None and entry.cid:
+            for cand in bpy.data.objects:
+                if str(cand.get(CUTTER_ID_PROP, "") or "") == entry.cid:
+                    obj = cand
+                    break
+        if obj is None:
+            continue
+        desired = (entry.label or str(obj.get(CUTTER_LABEL_PROP, "") or "")).strip()
+        if desired and not desired.startswith(PARKED_CUTTER_PREFIX) and obj.name != desired:
+            old_name = obj.name
+            obj.name = desired[:MAX_BLENDER_NAME]
+            if old_name in _ROUGH_WIRE_PREVIEW_UNTIL:
+                _ROUGH_WIRE_PREVIEW_UNTIL[obj.name] = _ROUGH_WIRE_PREVIEW_UNTIL.pop(old_name)
+        entry.name = obj.name
+        entry.label = obj.name
+        obj[CUTTER_LABEL_PROP] = obj.name
+
+
+def _stash_session_baked_names(session: AppleBiteSession) -> None:
+    """Temporarily rename this session's baked Final pieces during Re-edit so cutters can reuse their exact names."""
+    final_col = session.get_collections().get("final")
+    if final_col is None:
+        return
+    idx = 0
+    for obj in list(final_col.objects):
+        if str(obj.get(OBJ_SESSION_ID_PROP, "") or "") != session.session_id:
+            continue
+        if STASHED_NAME_PROP not in obj:
+            obj[STASHED_NAME_PROP] = obj.name
+        idx += 1
+        stashed = f"_FDT_Baked_{session.session_id[:16]}_{idx:02d}"[:MAX_BLENDER_NAME]
+        if obj.name != stashed:
+            obj.name = stashed
+
+
+def _unstash_session_baked_names(session: AppleBiteSession) -> None:
+    """Restore baked Final piece names when pausing Re-edit without applying."""
+    final_col = session.get_collections().get("final")
+    if final_col is None:
+        return
+    for obj in list(final_col.objects):
+        if str(obj.get(OBJ_SESSION_ID_PROP, "") or "") != session.session_id:
+            continue
+        orig_name = str(obj.get(STASHED_NAME_PROP, "") or "")
+        if orig_name:
+            if obj.name != orig_name:
+                obj.name = orig_name[:MAX_BLENDER_NAME]
+            del obj[STASHED_NAME_PROP]
 
 
 def _set_boolean_solver(mod: bpy.types.BooleanModifier, prefer: str = "EXACT") -> None:
@@ -336,7 +430,7 @@ def detect_step1_action(context: bpy.types.Context) -> dict:
             "button_label": f"Cut Further ({len(valid)})",
             "reedit_label": f"Re-edit Previous ({found_sid})",
             "reset_label": reset_label,
-            "guide_text": f"From '{found_sid}': cut further into new zones, or re-edit old cut",
+            "guide_text": f"From '{found_sid}': cut further, or re-edit old cut",
         }
 
     if found_sid is not None:
@@ -420,10 +514,10 @@ def compute_targets_center(targets: Iterable[bpy.types.Object]) -> Vector:
 
 
 def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
-    """Return a clean pre-Apply summary of what meshes & zones will be created."""
+    """Return a clean pre-Apply summary of what meshes & cut pieces will be created."""
     session = load_session_readonly(scene)
     if session is None:
-        return {"main_count": 0, "zone_counts": {}, "active_cutters": 0, "muted_cutters": 0}
+        return {"main_count": 0, "piece_count": 0, "cutter_names": [], "active_cutters": 0, "muted_cutters": 0}
 
     settings = _get_settings(scene)
     keep_res = bool(settings.apply_keep_result) if settings else True
@@ -431,7 +525,7 @@ def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
 
     existing_names = set(bpy.data.objects.keys())
     target_count = sum(1 for n in session.target_names if n in existing_names)
-    zone_counts: dict[str, int] = {}
+    cutter_names: list[str] = []
     active_c = 0
     muted_c = 0
     for entry in session.cutters:
@@ -441,13 +535,12 @@ def get_apply_preview_summary(scene: bpy.types.Scene) -> dict:
             muted_c += 1
         else:
             active_c += 1
-            if keep_pcs:
-                z = zone_registry.resolve_zone(entry.zone, scene).key
-                zone_counts[z] = zone_counts.get(z, 0) + target_count
+            cutter_names.append(entry.display_name)
 
     return {
         "main_count": target_count if keep_res else 0,
-        "zone_counts": zone_counts,
+        "piece_count": (active_c * target_count) if keep_pcs else 0,
+        "cutter_names": cutter_names,
         "active_cutters": active_c,
         "muted_cutters": muted_c,
     }
@@ -1004,6 +1097,10 @@ def resume_session(
     if cols.get("final") is not None:
         set_collection_excluded(context.view_layer, cols["final"], True)
 
+    # Free user-chosen names from Final pieces and restore them onto the cutters for Re-edit
+    _stash_session_baked_names(sess)
+    _unpark_session_cutters(sess)
+
     # Recreate ephemeral _FDT_Active workspace (Results + Pieces + temporarily relinked Cutters)
     _active_root, cutters_col, results_col, pieces_col = _ensure_active_workspace(
         context.view_layer,
@@ -1115,23 +1212,20 @@ def _sync_rust_session(
         res_obj.matrix_world = orig_mw.copy()
 
         target_piece_objs: list[bpy.types.Object] = []
-        for idx, (cutter_obj, zone) in enumerate(active_cutters):
+        for idx, (cutter_obj, rgba) in enumerate(active_cutters):
             key = (orig.name, cutter_obj.name)
             valid_piece_keys.add(key)
             p_obj = piece_map.get(key)
-            zone_token = _zone_name_token(zone, scene)
             if p_obj is None:
-                piece_name = f"FDT_Piece_{orig.name}_ID-{zone_token}_{idx + 1:02d}"[:MAX_BLENDER_NAME]
+                piece_name = f"FDT_Piece_{orig.name}_{cutter_obj.name}"[:MAX_BLENDER_NAME]
                 p_obj = _create_working_copy(orig, piece_name, pieces_col, session.session_id)
                 piece_map[key] = p_obj
-            else:
-                desired_piece_name = _replace_id_token_in_name(p_obj.name, zone_token)
-                if desired_piece_name != p_obj.name:
-                    p_obj.name = desired_piece_name
             _clear_fdt_modifiers(p_obj)
             p_obj.matrix_world = orig_mw.copy()
-            p_obj[PIECE_ZONE_PROP] = zone
+            p_obj[PIECE_COLOR_PROP] = [rgba[0], rgba[1], rgba[2], 1.0]
+            p_obj.color = (rgba[0], rgba[1], rgba[2], 1.0)
             p_obj["fdt_piece_cutter"] = cutter_obj.name
+            p_obj["fdt_piece_cutter_id"] = str(cutter_obj.get(CUTTER_ID_PROP, "") or "")
             target_piece_objs.append(p_obj)
 
         rust_bridge.evaluate_target_with_cutters(
@@ -1273,23 +1367,20 @@ def commit_rust_gpu_drag(
         res_obj.matrix_world = orig_mw.copy()
 
         target_piece_objs: list[bpy.types.Object] = []
-        for idx, (cutter_obj, zone) in enumerate(active_cutters):
+        for idx, (cutter_obj, rgba) in enumerate(active_cutters):
             key = (orig.name, cutter_obj.name)
             valid_piece_keys.add(key)
             p_obj = piece_map.get(key)
-            zone_token = _zone_name_token(zone, scene)
             if p_obj is None:
-                piece_name = f"FDT_Piece_{orig.name}_ID-{zone_token}_{idx + 1:02d}"[:MAX_BLENDER_NAME]
+                piece_name = f"FDT_Piece_{orig.name}_{cutter_obj.name}"[:MAX_BLENDER_NAME]
                 p_obj = _create_working_copy(orig, piece_name, pieces_col, session.session_id)
                 piece_map[key] = p_obj
-            else:
-                desired_piece_name = _replace_id_token_in_name(p_obj.name, zone_token)
-                if desired_piece_name != p_obj.name:
-                    p_obj.name = desired_piece_name
             _clear_fdt_modifiers(p_obj)
             p_obj.matrix_world = orig_mw.copy()
-            p_obj[PIECE_ZONE_PROP] = zone
+            p_obj[PIECE_COLOR_PROP] = [rgba[0], rgba[1], rgba[2], 1.0]
+            p_obj.color = (rgba[0], rgba[1], rgba[2], 1.0)
             p_obj["fdt_piece_cutter"] = cutter_obj.name
+            p_obj["fdt_piece_cutter_id"] = str(cutter_obj.get(CUTTER_ID_PROP, "") or "")
             target_piece_objs.append(p_obj)
 
         rust_bridge.commit_target_cached_eval(
@@ -1346,11 +1437,12 @@ def rebuild_session(
         c_obj = bpy.data.objects.get(entry.name)
         if c_obj is None or c_obj.type != "MESH":
             continue
-        zone = str(c_obj.get(CUTTER_ZONE_PROP, entry.zone) or entry.zone)
-        entry.zone = zone
+        rgba = get_cutter_color(c_obj, entry)
+        entry.color = rgba
+        _assign_cutter_color(c_obj, rgba)
         is_rough = bool(entry.rough)
         c_obj[CUTTER_ROUGH_PROP] = is_rough
-        apply_cutter_visuals(c_obj, zone, muted=entry.muted)
+        apply_cutter_visuals(c_obj, rgba, muted=entry.muted)
         _ensure_rough_modifier(c_obj, scene, is_rough=is_rough, preview_mode=not for_apply)
 
     # Fast path: Rust Boolean Engine (v2.1 Spatial Islands + Chunked Delta GPU + Async Target Upload)
@@ -1460,11 +1552,13 @@ def rebuild_session(
     # Rebuild Pieces cleanly (one piece per target x active cutter, non-overlapping)
     _remove_objects_in_collection(pieces_col)
     for orig in targets:
-        for idx, (cutter_obj, zone) in enumerate(active_cutters):
-            piece_name = f"FDT_Piece_{orig.name}_ID-{_zone_name_token(zone, scene)}_{idx + 1:02d}"[:MAX_BLENDER_NAME]
+        for idx, (cutter_obj, rgba) in enumerate(active_cutters):
+            piece_name = f"FDT_Piece_{orig.name}_{cutter_obj.name}"[:MAX_BLENDER_NAME]
             piece_obj = _create_working_copy(orig, piece_name, pieces_col, session.session_id)
-            piece_obj[PIECE_ZONE_PROP] = zone
+            piece_obj[PIECE_COLOR_PROP] = [rgba[0], rgba[1], rgba[2], 1.0]
+            piece_obj.color = (rgba[0], rgba[1], rgba[2], 1.0)
             piece_obj["fdt_piece_cutter"] = cutter_obj.name
+            piece_obj["fdt_piece_cutter_id"] = str(cutter_obj.get(CUTTER_ID_PROP, "") or "")
             bool_ops: list[tuple[str, bpy.types.Object]] = [("INTERSECT", cutter_obj)]
             for prev_cutter, _ in active_cutters[:idx]:
                 bool_ops.append(("DIFFERENCE", prev_cutter))
@@ -1484,7 +1578,8 @@ def add_box_cutter(
     location: Vector | tuple[float, float, float] | None = None,
     normal: Vector | None = None,
     size: float = 2.0,
-    zone: str | None = None,
+    color: tuple[float, float, float, float] | None = None,
+    name: str | None = None,
 ) -> tuple[bool, str, bpy.types.Object | None]:
     """Spawn a new colored-wireframe Box Cutter at the target center (or given location)."""
     scene = context.scene
@@ -1498,10 +1593,9 @@ def add_box_cutter(
         return False, "ไม่พบโฟลเดอร์ตัวตัด", None
 
     settings = _get_settings(scene)
-    zone_id = _resolve_zone_id(scene, zone)
-    idx = len(session.cutters) + 1
-    zone_in_name = _zone_name_token(zone_id, scene)
-    cutter_name = f"Cutter_{session.session_id}_ID-{zone_in_name}_{idx:02d}"[:MAX_BLENDER_NAME]
+    rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
+    raw_name = str(name or "").strip()
+    cutter_name = (raw_name or _next_default_cutter_name(session))[:MAX_BLENDER_NAME]
 
     mesh = bpy.data.meshes.new(f"{cutter_name}_Mesh")
     bm = bmesh.new()
@@ -1533,27 +1627,33 @@ def add_box_cutter(
         cutter.location = loc
 
     default_rough = bool(settings.enable_rough) if settings else False
+    cid = new_cutter_id()
     cutter[CUTTER_PROP] = True
-    cutter[CUTTER_ZONE_PROP] = zone_id
+    cutter[CUTTER_ID_PROP] = cid
+    cutter[CUTTER_LABEL_PROP] = cutter.name
+    _assign_cutter_color(cutter, rgba)
     cutter[CUTTER_ROUGH_PROP] = default_rough
     init_cutter_rough_settings(cutter, scene)
     cutter[OBJ_SESSION_ID_PROP] = session.session_id
-    apply_cutter_visuals(cutter, zone_id, muted=False)
+    apply_cutter_visuals(cutter, rgba, muted=False)
 
-    session.cutters.insert(0, CutterEntry(name=cutter.name, zone=zone_id, muted=False, rough=default_rough))
+    session.cutters.insert(
+        0,
+        CutterEntry(name=cutter.name, cid=cid, color=rgba, label=cutter.name, muted=False, rough=default_rough),
+    )
     save_session(scene, session)
     with profiler.action_scope("ADD_BOX", cutter.name):
         rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"วางกล่องตัด '{cutter.name}' (โซน {zone_registry.zone_token(zone_id, scene)}) แล้ว — กด G/R/S ขยับได้เลย", cutter
+    return True, f"วางกล่องตัด '{cutter.name}' แล้ว — กด G/R/S ขยับได้เลย", cutter
 
 
 def add_mesh_data_cutter(
     context: bpy.types.Context,
     vertices,
     faces,
-    zone: str | None = None,
-    name_prefix: str = "DrawCutter",
+    color: tuple[float, float, float, float] | None = None,
+    name: str | None = None,
 ) -> tuple[bool, str, bpy.types.Object | None]:
     """Create a Blender cutter object from plain (vertices, faces) produced by the standalone Draw Engine."""
     scene = context.scene
@@ -1581,10 +1681,9 @@ def add_mesh_data_cutter(
     local_verts = [(v[0] - cx, v[1] - cy, v[2] - cz) for v in verts_list]
 
     settings = _get_settings(scene)
-    zone_id = _resolve_zone_id(scene, zone)
-    idx = len(session.cutters) + 1
-    zone_in_name = _zone_name_token(zone_id, scene)
-    cutter_name = f"{name_prefix}_{session.session_id}_ID-{zone_in_name}_{idx:02d}"[:MAX_BLENDER_NAME]
+    rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
+    raw_name = str(name or "").strip()
+    cutter_name = (raw_name or _next_default_cutter_name(session))[:MAX_BLENDER_NAME]
 
     mesh = bpy.data.meshes.new(f"{cutter_name}_Mesh")
     mesh.from_pydata(local_verts, [], faces_list)
@@ -1595,19 +1694,25 @@ def add_mesh_data_cutter(
     cutters_col.objects.link(cutter)
 
     default_rough = bool(settings.enable_rough) if settings else False
+    cid = new_cutter_id()
     cutter[CUTTER_PROP] = True
-    cutter[CUTTER_ZONE_PROP] = zone_id
+    cutter[CUTTER_ID_PROP] = cid
+    cutter[CUTTER_LABEL_PROP] = cutter.name
+    _assign_cutter_color(cutter, rgba)
     cutter[CUTTER_ROUGH_PROP] = default_rough
     init_cutter_rough_settings(cutter, scene)
     cutter[OBJ_SESSION_ID_PROP] = session.session_id
-    apply_cutter_visuals(cutter, zone_id, muted=False)
+    apply_cutter_visuals(cutter, rgba, muted=False)
 
-    session.cutters.insert(0, CutterEntry(name=cutter.name, zone=zone_id, muted=False, rough=default_rough))
+    session.cutters.insert(
+        0,
+        CutterEntry(name=cutter.name, cid=cid, color=rgba, label=cutter.name, muted=False, rough=default_rough),
+    )
     save_session(scene, session)
     with profiler.action_scope("ADD_DRAW_CUTTER", cutter.name):
         rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"สร้างตัวตัดจากเส้นวาด '{cutter.name}' (โซน {zone_registry.zone_token(zone_id, scene)}) แล้ว", cutter
+    return True, f"สร้างตัวตัดจากเส้นวาด '{cutter.name}' แล้ว", cutter
 
 
 _SCULPT_OP_LABELS: dict[str, str] = {
@@ -1906,47 +2011,31 @@ _DIR_VECTORS: dict[str, tuple[int, float]] = {
 }
 
 
-def _next_zone_letter(zone: str) -> str:
-    """Next zone in registry order: A..Z then custom zones, wrapping to A."""
-    return zone_registry.next_zone_key(zone, getattr(bpy.context, "scene", None))
-
-
 _CUTTER_TRAILING_IDX_RE = re.compile(r"_(\d+)(?:\.\d+)?$")
 
 
-def _next_cutter_index(session: AppleBiteSession) -> int:
-    """Return the next sequential 1-based cutter index higher than existing cutters."""
-    max_idx = len(session.cutters)
-    for entry in session.cutters:
-        m = _CUTTER_TRAILING_IDX_RE.search(entry.name)
-        if m is not None:
-            try:
-                max_idx = max(max_idx, int(m.group(1)))
-            except ValueError:
-                pass
-    return max_idx + 1
-
-
-def _make_duplicate_cutter_name(
-    session: AppleBiteSession,
-    src_name: str,
-    zone_id: str,
-    scene: bpy.types.Scene | None,
-) -> str:
+def _make_duplicate_cutter_name(session: AppleBiteSession, src_name: str) -> str:
     """Generate a clean sequential name for a duplicated cutter, preserving custom names."""
-    base_src = re.sub(r"\.\d+$", "", str(src_name or ""))
-    if _ID_TAG_WITH_IDX_RE.search(base_src) or _ID_TAG_TRUNC_RE.search(base_src):
-        prefix = "DrawCutter" if base_src.startswith("DrawCutter_") else "Cutter"
-        idx = _next_cutter_index(session)
-        return f"{prefix}_{session.session_id}_ID-{_zone_name_token(zone_id, scene)}_{idx:02d}"[:MAX_BLENDER_NAME]
-    return base_src[:MAX_BLENDER_NAME] or f"Cutter_{session.session_id}_ID-{_zone_name_token(zone_id, scene)}_{_next_cutter_index(session):02d}"[:MAX_BLENDER_NAME]
+    base_src = re.sub(r"\.\d+$", "", str(src_name or "")).strip()
+    if not base_src or re.fullmatch(r"Cut_\d+", base_src):
+        return _next_default_cutter_name(session)
+    existing = set(bpy.data.objects.keys()) | {c.name for c in session.cutters}
+    m = _CUTTER_TRAILING_IDX_RE.search(base_src)
+    stem = base_src[: m.start()] if m is not None else base_src
+    idx = (int(m.group(1)) + 1) if m is not None else 2
+    while True:
+        suffix = f"_{idx:02d}"
+        cand = f"{stem[: MAX_BLENDER_NAME - len(suffix)]}{suffix}"
+        if cand not in existing:
+            return cand
+        idx += 1
 
 
 def add_adjacent_box_cutter(
     context: bpy.types.Context,
     direction: str = "+X",
     overlap: float = 0.05,
-    auto_next_zone: bool = True,
+    color: tuple[float, float, float, float] | None = None,
     size: float | None = None,
 ) -> tuple[bool, str, bpy.types.Object | None]:
     """Spawn a fresh standard Cube cutter flush-adjacent to the active/last cutter along direction.
@@ -2021,18 +2110,8 @@ def add_adjacent_box_cutter(
     local_axis[axis_idx] = sign
     world_offset = rot_mat @ (local_axis * step_dist)
 
-    ref_zone = zone_registry.resolve_zone(ref_cutter.get(CUTTER_ZONE_PROP, "A"), scene).key
-    if auto_next_zone:
-        zone_id = _next_zone_letter(ref_zone)
-        if settings is not None:
-            from ..props import set_active_zone_silent
-
-            set_active_zone_silent(settings, zone_id)
-    else:
-        zone_id = _resolve_zone_id(scene, settings.active_zone if settings else ref_zone)
-
-    idx = _next_cutter_index(session)
-    cutter_name = f"Cutter_{session.session_id}_ID-{_zone_name_token(zone_id, scene)}_{idx:02d}"[:MAX_BLENDER_NAME]
+    rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
+    cutter_name = _next_default_cutter_name(session)
 
     # Always spawn a fresh standard uniform Cube (8 verts, 6 faces)
     mesh_box = bpy.data.meshes.new(f"{cutter_name}_Mesh")
@@ -2047,18 +2126,24 @@ def add_adjacent_box_cutter(
     cutter.matrix_world = Matrix.Translation(ref_world_center + world_offset) @ rot_mat.to_4x4()
 
     default_rough = bool(settings.enable_rough) if settings else False
+    cid = new_cutter_id()
     cutter[CUTTER_PROP] = True
-    cutter[CUTTER_ZONE_PROP] = zone_id
+    cutter[CUTTER_ID_PROP] = cid
+    cutter[CUTTER_LABEL_PROP] = cutter.name
+    _assign_cutter_color(cutter, rgba)
     cutter[CUTTER_ROUGH_PROP] = default_rough
     init_cutter_rough_settings(cutter, scene, ref_cutter=ref_cutter)
     cutter[OBJ_SESSION_ID_PROP] = session.session_id
-    apply_cutter_visuals(cutter, zone_id, muted=False)
+    apply_cutter_visuals(cutter, rgba, muted=False)
 
-    session.cutters.insert(0, CutterEntry(name=cutter.name, zone=zone_id, muted=False, rough=default_rough))
+    session.cutters.insert(
+        0,
+        CutterEntry(name=cutter.name, cid=cid, color=rgba, label=cutter.name, muted=False, rough=default_rough),
+    )
     save_session(scene, session)
     rebuild_session(context, dirty_cutter_names={cutter.name})
     safe_select_objects(context, [cutter], active=cutter)
-    return True, f"วางกล่องใหม่ชิดขอบ ({direction}) โซน {zone_registry.zone_token(zone_id, scene)} เรียบร้อย (เหลื่อมกัน {safe_overlap*100:.1f} ซม.)", cutter
+    return True, f"วางกล่องใหม่ชิดขอบ ({direction}) '{cutter.name}' เรียบร้อย (เหลื่อมกัน {safe_overlap*100:.1f} ซม.)", cutter
 
 
 def duplicate_selected_cutters(
@@ -2094,26 +2179,30 @@ def duplicate_selected_cutters(
         if src.type != "MESH" or src.data is None:
             continue
         src_entry = entry_by_name.get(src.name)
-        zone_id = zone_registry.resolve_zone(
-            src.get(CUTTER_ZONE_PROP, src_entry.zone if src_entry else "A"), scene
-        ).key
+        rgba = get_cutter_color(src, src_entry)
         is_rough = bool(src.get(CUTTER_ROUGH_PROP, src_entry.rough if src_entry else False))
 
-        dup_name = _make_duplicate_cutter_name(session, src.name, zone_id, scene)
+        dup_name = _make_duplicate_cutter_name(session, src.name)
         mesh_copy = src.data.copy()
         mesh_copy.name = f"{dup_name}_Mesh"[:MAX_BLENDER_NAME]
 
         dup = bpy.data.objects.new(dup_name, mesh_copy)
         cutters_col.objects.link(dup)
         dup.matrix_world = src.matrix_world.copy()
+        cid = new_cutter_id()
         dup[CUTTER_PROP] = True
-        dup[CUTTER_ZONE_PROP] = zone_id
+        dup[CUTTER_ID_PROP] = cid
+        dup[CUTTER_LABEL_PROP] = dup.name
+        _assign_cutter_color(dup, rgba)
         dup[CUTTER_ROUGH_PROP] = is_rough
         init_cutter_rough_settings(dup, scene, ref_cutter=src)
         dup[OBJ_SESSION_ID_PROP] = session.session_id
-        apply_cutter_visuals(dup, zone_id, muted=False, is_rough=is_rough)
+        apply_cutter_visuals(dup, rgba, muted=False, is_rough=is_rough)
 
-        session.cutters.insert(0, CutterEntry(name=dup.name, zone=zone_id, muted=False, rough=is_rough))
+        session.cutters.insert(
+            0,
+            CutterEntry(name=dup.name, cid=cid, color=rgba, label=dup.name, muted=False, rough=is_rough),
+        )
         created.append(dup)
 
     if not created:
@@ -2146,12 +2235,19 @@ def adopt_duplicated_cutters(scene: bpy.types.Scene | None) -> list[bpy.types.Ob
         return []
 
     known_names = {c.name for c in session_ro.cutters}
+    known_cids = {c.cid for c in session_ro.cutters if c.cid}
     candidates: list[bpy.types.Object] = []
     seen: set[bpy.types.Object] = set()
 
     # 1. Any unregistered mesh inside the active session's FDT_Cutters_* collection (Shift+D / Alt+D / Outliner)
     for obj in list(cutters_col.objects):
         if obj is not None and obj.type == "MESH" and obj.name not in known_names and obj not in seen:
+            # Skip objects whose cid is already registered (that's a pending F2 rename, not a duplicate!)
+            obj_cid = str(obj.get(CUTTER_ID_PROP, "") or "")
+            if obj_cid and obj_cid in known_cids:
+                owner_exists = any(c.cid == obj_cid and c.name in bpy.data.objects for c in session_ro.cutters)
+                if not owner_exists:
+                    continue
             if not is_protected_object(obj) and RESULT_SOURCE_PROP not in obj:
                 seen.add(obj)
                 candidates.append(obj)
@@ -2161,6 +2257,11 @@ def adopt_duplicated_cutters(scene: bpy.types.Scene | None) -> list[bpy.types.Ob
         if obj is None or obj.type != "MESH" or obj.name in known_names or obj in seen:
             continue
         if bool(obj.get(CUTTER_PROP, False)) and str(obj.get(OBJ_SESSION_ID_PROP, "")) == session_ro.session_id:
+            obj_cid = str(obj.get(CUTTER_ID_PROP, "") or "")
+            if obj_cid and obj_cid in known_cids:
+                owner_exists = any(c.cid == obj_cid and c.name in bpy.data.objects for c in session_ro.cutters)
+                if not owner_exists:
+                    continue
             if not is_protected_object(obj) and RESULT_SOURCE_PROP not in obj:
                 seen.add(obj)
                 candidates.append(obj)
@@ -2177,16 +2278,16 @@ def adopt_duplicated_cutters(scene: bpy.types.Scene | None) -> list[bpy.types.Ob
         if obj.name not in cutters_col.objects:
             move_object_to_collection(obj, cutters_col)
 
-        zone_id = zone_registry.resolve_zone(obj.get(CUTTER_ZONE_PROP, "A"), scene).key
+        rgba = get_cutter_color(obj)
         is_rough = bool(obj.get(CUTTER_ROUGH_PROP, False))
 
         # Ensure linked duplicates (Alt+D) get an independent mesh datablock
         if obj.data is not None and getattr(obj.data, "users", 1) > 1:
             obj.data = obj.data.copy()
 
-        # Give Blender .001 duplicates of standard cutter names a clean sequential name
+        # Give Blender .001 duplicates a clean sequential name
         if re.search(r"\.\d{3}$", obj.name):
-            clean_name = _make_duplicate_cutter_name(session, obj.name, zone_id, scene)
+            clean_name = _make_duplicate_cutter_name(session, obj.name)
             if clean_name != obj.name:
                 obj.name = clean_name
 
@@ -2195,14 +2296,20 @@ def adopt_duplicated_cutters(scene: bpy.types.Scene | None) -> list[bpy.types.Ob
             if obj.data.name != new_mname:
                 obj.data.name = new_mname
 
+        cid = new_cutter_id()
         obj[CUTTER_PROP] = True
-        obj[CUTTER_ZONE_PROP] = zone_id
+        obj[CUTTER_ID_PROP] = cid
+        obj[CUTTER_LABEL_PROP] = obj.name
+        _assign_cutter_color(obj, rgba)
         obj[CUTTER_ROUGH_PROP] = is_rough
         obj[OBJ_SESSION_ID_PROP] = session.session_id
-        apply_cutter_visuals(obj, zone_id, muted=False, is_rough=is_rough)
+        apply_cutter_visuals(obj, rgba, muted=False, is_rough=is_rough)
         _ensure_rough_modifier(obj, scene, is_rough=is_rough, preview_mode=True)
 
-        session.cutters.insert(0, CutterEntry(name=obj.name, zone=zone_id, muted=False, rough=is_rough))
+        session.cutters.insert(
+            0,
+            CutterEntry(name=obj.name, cid=cid, color=rgba, label=obj.name, muted=False, rough=is_rough),
+        )
         known_names.add(obj.name)
         adopted.append(obj)
 
@@ -2214,9 +2321,9 @@ def adopt_duplicated_cutters(scene: bpy.types.Scene | None) -> list[bpy.types.Ob
 def add_custom_mesh_cutters(
     context: bpy.types.Context,
     mesh_objects: list[bpy.types.Object],
-    zone: str | None = None,
+    color: tuple[float, float, float, float] | None = None,
 ) -> tuple[bool, str, list[bpy.types.Object]]:
-    """Register existing custom mesh object(s) as Apple Bite cutters with a Zone ID."""
+    """Register existing custom mesh object(s) as Apple Bite cutters (keeping their user names)."""
     scene = context.scene
     session = load_session(scene)
     if session is None:
@@ -2228,7 +2335,7 @@ def add_custom_mesh_cutters(
         return False, "ไม่พบโฟลเดอร์ตัวตัด", []
 
     settings = _get_settings(scene)
-    zone_id = _resolve_zone_id(scene, zone)
+    rgba = normalize_rgba(color, fallback=get_active_brush_color(scene))
     existing_names = {c.name for c in session.cutters}
 
     added: list[bpy.types.Object] = []
@@ -2241,13 +2348,19 @@ def add_custom_mesh_cutters(
             continue
         default_rough = bool(settings.enable_rough) if settings else False
         move_object_to_collection(obj, cutters_col)
+        cid = new_cutter_id()
         obj[CUTTER_PROP] = True
-        obj[CUTTER_ZONE_PROP] = zone_id
+        obj[CUTTER_ID_PROP] = cid
+        obj[CUTTER_LABEL_PROP] = obj.name
+        _assign_cutter_color(obj, rgba)
         obj[CUTTER_ROUGH_PROP] = default_rough
         init_cutter_rough_settings(obj, scene)
         obj[OBJ_SESSION_ID_PROP] = session.session_id
-        apply_cutter_visuals(obj, zone_id, muted=False)
-        session.cutters.insert(0, CutterEntry(name=obj.name, zone=zone_id, muted=False, rough=default_rough))
+        apply_cutter_visuals(obj, rgba, muted=False)
+        session.cutters.insert(
+            0,
+            CutterEntry(name=obj.name, cid=cid, color=rgba, label=obj.name, muted=False, rough=default_rough),
+        )
         existing_names.add(obj.name)
         added.append(obj)
 
@@ -2257,137 +2370,135 @@ def add_custom_mesh_cutters(
     save_session(scene, session)
     rebuild_session(context)
     safe_select_objects(context, added, active=added[-1])
-    return True, f"เพิ่มโมเดลตัดเอง {len(added)} ชิ้น (โซน {zone_registry.zone_token(zone_id, scene)}) แล้ว", added
+    return True, f"เพิ่มโมเดลตัดเอง {len(added)} ชิ้นแล้ว", added
 
 
-def _rename_cutter_for_zone(
-    obj: bpy.types.Object,
-    entry: CutterEntry | None,
-    zone_id: str,
-    scene: bpy.types.Scene | None,
-) -> bool:
-    """Rename a cutter object (and its linked session/piece refs) to carry ``zone_id``'s token."""
+def rename_cutter(
+    context: bpy.types.Context | None,
+    cutter: bpy.types.Object | str | None,
+    new_name: str,
+) -> tuple[bool, str, str]:
+    """Rename a cutter freely (keeping session, working pieces, GPU preview & UIList in sync)."""
+    scene = getattr(context, "scene", None) if context is not None else getattr(bpy.context, "scene", None)
+    session = load_session(scene) if scene is not None else None
+    obj = bpy.data.objects.get(cutter) if isinstance(cutter, str) else cutter
+    if obj is None or not bool(obj.get(CUTTER_PROP, False)):
+        return False, "ไม่พบตัวตัดที่ต้องการเปลี่ยนชื่อ", ""
+
+    desired = str(new_name or "").strip()[:MAX_BLENDER_NAME]
+    if not desired:
+        return False, "ชื่อตัวตัดต้องไม่ว่าง", obj.name
+    if desired == obj.name:
+        return True, f"ชื่อตัวตัดคือ '{obj.name}' อยู่แล้ว", obj.name
+
     old_name = obj.name
-    new_token = _zone_name_token(zone_id, scene)
-    desired_name = _replace_id_token_in_name(old_name, new_token)
-    renamed = False
-    if desired_name != old_name:
-        obj.name = desired_name
-        renamed = obj.name != old_name
-    new_name = obj.name
+    obj.name = desired
+    actual_name = obj.name
+    obj[CUTTER_LABEL_PROP] = actual_name
 
-    if entry is not None:
-        entry.name = new_name
-        entry.zone = zone_id
+    data = getattr(obj, "data", None)
+    if data is not None and getattr(data, "users", 0) == 1:
+        new_mesh_name = f"{actual_name}_Mesh"[:MAX_BLENDER_NAME]
+        if data.name != new_mesh_name:
+            data.name = new_mesh_name
 
-    if renamed:
-        data = getattr(obj, "data", None)
-        if data is not None and getattr(data, "users", 0) == 1:
-            new_mesh_name = f"{new_name}_Mesh"[:MAX_BLENDER_NAME]
-            if data.name != new_mesh_name:
-                data.name = new_mesh_name
+    if old_name in _ROUGH_WIRE_PREVIEW_UNTIL:
+        _ROUGH_WIRE_PREVIEW_UNTIL[actual_name] = _ROUGH_WIRE_PREVIEW_UNTIL.pop(old_name)
 
-        if old_name in _ROUGH_WIRE_PREVIEW_UNTIL:
-            _ROUGH_WIRE_PREVIEW_UNTIL[new_name] = _ROUGH_WIRE_PREVIEW_UNTIL.pop(old_name)
+    if session is not None:
+        cid = str(obj.get(CUTTER_ID_PROP, "") or "")
+        for entry in session.cutters:
+            if entry.name == old_name or (cid and entry.cid == cid):
+                entry.name = actual_name
+                entry.label = actual_name
+                break
+        pieces_col = session.get_collections().get("pieces")
+        if pieces_col is not None:
+            for piece in pieces_col.objects:
+                if str(piece.get("fdt_piece_cutter", "") or "") == old_name:
+                    piece["fdt_piece_cutter"] = actual_name
+        save_session(scene, session)
+        try:
+            live_sync.record_current_cutter_states(scene)
+        except Exception:
+            pass
+        try:
+            from . import gpu_preview
 
-    for piece in bpy.data.objects:
-        if str(piece.get("fdt_piece_cutter", "") or "") == old_name:
-            if renamed:
-                piece["fdt_piece_cutter"] = new_name
-            piece[PIECE_ZONE_PROP] = zone_id
-            desired_piece_name = _replace_id_token_in_name(piece.name, new_token)
-            if desired_piece_name != piece.name:
-                piece.name = desired_piece_name
-                p_data = getattr(piece, "data", None)
-                if p_data is not None and getattr(p_data, "users", 0) == 1:
-                    new_pm = f"{piece.name}_Mesh"[:MAX_BLENDER_NAME]
-                    if p_data.name != new_pm:
-                        p_data.name = new_pm
+            if gpu_preview.is_active():
+                gpu_preview.rename_cutter_state(old_name, actual_name)
+        except Exception:
+            pass
 
-    return renamed
+    try:
+        from ..ops import apple_bite_ops
+
+        apple_bite_ops.invalidate_zone_grid_cache(tag_redraw=True)
+    except Exception:
+        pass
+    return True, f"เปลี่ยนชื่อตัวตัดเป็น '{actual_name}' แล้ว", actual_name
 
 
-def set_cutters_zone(
-    context: bpy.types.Context,
-    cutters: list[bpy.types.Object],
-    zone: str,
+def set_cutters_color(
+    context: bpy.types.Context | None,
+    cutters: Sequence[bpy.types.Object],
+    color: tuple[float, float, float, float],
+    update_brush: bool = False,
 ) -> int:
-    """Update the Zone ID, object name, and wireframe color on one or more cutters."""
-    scene = context.scene
-    session = load_session(scene)
+    """Paint one or more cutters with ``color`` (0ms instant visual + GPU preview update)."""
+    scene = getattr(context, "scene", None) if context is not None else getattr(bpy.context, "scene", None)
+    rgba = normalize_rgba(color)
+
+    if update_brush and scene is not None:
+        settings = _get_settings(scene)
+        if settings is not None:
+            from ..props import set_active_color_silent
+
+            set_active_color_silent(settings, rgba)
+
+    session = load_session(scene) if scene is not None else None
     if session is None:
         return 0
 
-    zone_id = zone_registry.resolve_zone(zone, scene).key
+    entry_by_name = {c.name: c for c in session.cutters}
     updated = 0
-    cutter_map = {c.name: c for c in session.cutters}
     seen: set[bpy.types.Object] = set()
+    painted_names: set[str] = set()
     for obj in cutters:
         if obj is None or obj in seen or not bool(obj.get(CUTTER_PROP, False)):
             continue
         seen.add(obj)
-        old_name = obj.name
-        entry = cutter_map.pop(old_name, None)
-        obj[CUTTER_ZONE_PROP] = zone_id
+        entry = entry_by_name.get(obj.name)
+        _assign_cutter_color(obj, rgba)
         muted = entry.muted if entry is not None else False
-        _rename_cutter_for_zone(obj, entry, zone_id, scene)
         if entry is not None:
-            cutter_map[obj.name] = entry
-        apply_cutter_visuals(obj, zone_id, muted=muted)
+            entry.color = rgba
+        apply_cutter_visuals(obj, rgba, muted=muted)
+        painted_names.add(obj.name)
         updated += 1
 
     if updated:
+        pieces_col = session.get_collections().get("pieces")
+        if pieces_col is not None:
+            for p_obj in pieces_col.objects:
+                if str(p_obj.get("fdt_piece_cutter", "") or "") in painted_names:
+                    p_obj[PIECE_COLOR_PROP] = [rgba[0], rgba[1], rgba[2], 1.0]
+                    p_obj.color = (rgba[0], rgba[1], rgba[2], 1.0)
         save_session(scene, session)
-        rebuild_session(context)
+        try:
+            from . import gpu_preview
+
+            if gpu_preview.is_active():
+                gpu_preview.update_cutter_colors(painted_names, rgba)
+        except Exception:
+            pass
+        try:
+            from ..ops import apple_bite_ops
+
+            apple_bite_ops.invalidate_zone_grid_cache(tag_redraw=True)
+        except Exception:
+            pass
     return updated
-
-
-def sync_zone_visuals_and_names(
-    context: bpy.types.Context,
-    zone_key: str,
-) -> int:
-    """Refresh colors and object names for active session cutters/pieces using ``zone_key``."""
-    scene = getattr(context, "scene", None)
-    session = load_session(scene)
-    if session is None:
-        return 0
-
-    target_key = zone_registry.resolve_zone(zone_key, scene).key
-    updated = 0
-    for entry in session.cutters:
-        obj = bpy.data.objects.get(entry.name)
-        if obj is None or not bool(obj.get(CUTTER_PROP, False)):
-            continue
-        cur_key = zone_registry.resolve_zone(obj.get(CUTTER_ZONE_PROP, entry.zone), scene).key
-        if cur_key != target_key:
-            continue
-        _rename_cutter_for_zone(obj, entry, target_key, scene)
-        apply_cutter_visuals(obj, target_key, muted=entry.muted)
-        updated += 1
-
-    if updated:
-        save_session(scene, session)
-        rebuild_session(context)
-    return updated
-
-
-def cycle_cutter_zone(
-    context: bpy.types.Context, cutter_name: str, zones: str = "ABCDEFGH"
-) -> tuple[str, str] | None:
-    """Cycle a cutter to the next registry zone and return ``(key, new_object_name)``."""
-    scene = context.scene
-    session = load_session(scene)
-    if session is None:
-        return None
-    obj = bpy.data.objects.get(cutter_name)
-    if obj is None:
-        return None
-
-    cur = zone_registry.resolve_zone(obj.get(CUTTER_ZONE_PROP, "A"), scene).key
-    next_z = zone_registry.next_zone_key(cur, scene)
-    if not set_cutters_zone(context, [obj], next_z):
-        return None
-    return next_z, obj.name
 
 
 def toggle_cutter_mute(context: bpy.types.Context, cutter_name: str) -> tuple[bool, bool]:
@@ -2401,7 +2512,7 @@ def toggle_cutter_mute(context: bpy.types.Context, cutter_name: str) -> tuple[bo
             entry.muted = not entry.muted
             obj = bpy.data.objects.get(cutter_name)
             if obj is not None:
-                apply_cutter_visuals(obj, entry.zone, muted=entry.muted)
+                apply_cutter_visuals(obj, entry.color, muted=entry.muted)
             save_session(scene, session)
             rebuild_session(context)
             return True, entry.muted
@@ -3236,10 +3347,33 @@ def apply_session(
                 )
                 return new_obj
 
+            # Snapshot each cutter's user-chosen name & color, then park cutters under internal
+            # `_FDT_Cutter_<cid>` names so baked Final pieces get exact verbatim names with zero `.001`!
+            cutter_meta_by_name: dict[str, tuple[str, tuple[float, float, float, float]]] = {}
+            cutter_meta_by_cid: dict[str, tuple[str, tuple[float, float, float, float]]] = {}
+            for entry in session.cutters:
+                c_obj = bpy.data.objects.get(entry.name)
+                uname = (
+                    c_obj.name
+                    if (c_obj is not None and not c_obj.name.startswith(PARKED_CUTTER_PREFIX))
+                    else (entry.label or entry.name)
+                )
+                rgba = get_cutter_color(c_obj, entry)
+                cutter_meta_by_name[entry.name] = (uname, rgba)
+                if entry.cid:
+                    cutter_meta_by_cid[entry.cid] = (uname, rgba)
+                if c_obj is not None:
+                    c_cid = str(c_obj.get(CUTTER_ID_PROP, "") or "")
+                    if c_cid:
+                        cutter_meta_by_cid[c_cid] = (uname, rgba)
+
+            _park_session_cutters(session)
+            multi_target = len(session.target_names) > 1
+
             if keep_result and results_col is not None:
                 for res_obj in list(results_col.objects):
                     orig_name = str(res_obj.get(RESULT_SOURCE_PROP, res_obj.name))
-                    final_name = f"{_strip_existing_fdst_id(orig_name)}_Cut"[:MAX_BLENDER_NAME]
+                    final_name = f"{orig_name}_Cut"[:MAX_BLENDER_NAME]
                     baked = _bake_one(res_obj, final_name, is_cut_main=True, orig_name_key=orig_name)
                     if baked is not None:
                         baked_objects.append(baked)
@@ -3247,10 +3381,21 @@ def apply_session(
             if keep_pieces and pieces_col is not None:
                 for piece_obj in list(pieces_col.objects):
                     orig_name = str(piece_obj.get(RESULT_SOURCE_PROP, piece_obj.name))
-                    zone = str(piece_obj.get(PIECE_ZONE_PROP, "A") or "A")
-                    final_name = _format_zone_name(orig_name, _zone_name_token(zone, scene))
+                    p_cid = str(piece_obj.get("fdt_piece_cutter_id", "") or "")
+                    p_cname = str(piece_obj.get("fdt_piece_cutter", "") or "")
+                    meta = cutter_meta_by_cid.get(p_cid) or cutter_meta_by_name.get(p_cname)
+                    if meta is not None:
+                        user_name, rgba = meta
+                    else:
+                        user_name = p_cname or "Cut"
+                        rgba = normalize_rgba(piece_obj.get(PIECE_COLOR_PROP), fallback=DEFAULT_CUTTER_COLOR)
+                    if multi_target:
+                        final_name = f"{orig_name}_{user_name}"[:MAX_BLENDER_NAME]
+                    else:
+                        final_name = user_name[:MAX_BLENDER_NAME]
                     baked = _bake_one(piece_obj, final_name, is_cut_main=False, orig_name_key=orig_name)
                     if baked is not None:
+                        baked.color = (rgba[0], rgba[1], rgba[2], 1.0)
                         baked_objects.append(baked)
 
     # Restore any non-session objects temporarily hidden when entering Re-edit mode
@@ -3293,8 +3438,6 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
 
     _restore_reedit_hidden_objects(session)
 
-    save_session(scene, session, persist_meta=True)
-
     # If this session already has baked Final pieces, tear down ephemeral _FDT_Active so only Final is visible.
     # If paused BEFORE first Apply, keep _FDT_Active visible so user can still see & click to Resume!
     cols = session.get_collections()
@@ -3304,10 +3447,15 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
         and any(str(o.get(OBJ_SESSION_ID_PROP, "")) == session.session_id for o in final_col.objects)
     )
     if has_baked_self:
+        _park_session_cutters(session)
+        _unstash_session_baked_names(session)
+        save_session(scene, session, persist_meta=True)
         _teardown_active_workspace(context.view_layer, session, park_cutters_in_pass=True)
         set_collection_excluded(context.view_layer, final_col, False)
-    elif cols.get("vault") is not None:
-        set_collection_hidden(context.view_layer, cols["vault"], True)
+    else:
+        save_session(scene, session, persist_meta=True)
+        if cols.get("vault") is not None:
+            set_collection_hidden(context.view_layer, cols["vault"], True)
 
     save_session(scene, None)
     _s_reset = _get_settings(scene)

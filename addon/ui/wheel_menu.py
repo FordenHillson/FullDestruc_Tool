@@ -1,4 +1,4 @@
-"""Custom GPU Radial Donut Wheel Menu with vector icons and a searchable Zone popup."""
+"""Custom GPU Radial Donut Wheel Menu with vector icons and Name/Color popup."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import gpu
 from bpy.props import FloatProperty
 from gpu_extras.batch import batch_for_shader
 
-from ..core import apple_bite, zone_registry
+from ..core import apple_bite
 from ..core.apple_bite import CUTTER_PROP
 from ..core.session import load_session
 
@@ -19,22 +19,6 @@ INNER_RADIUS = 44.0
 OUTER_RADIUS = 134.0
 HOVER_POP = 8.0
 GAP_DEG = 3.0
-
-SUB_INNER_RADIUS = 144.0
-SUB_MID_INNER = 144.0
-SUB_MID_OUTER = 192.0
-SUB_FAR_INNER = 198.0
-SUB_FAR_OUTER = 246.0
-SUB_OUTER_RADIUS = SUB_FAR_OUTER
-
-SUB_ZONES_ROW1 = tuple(chr(c) for c in range(ord("A"), ord("N")))  # A - M (13)
-SUB_ZONES_ROW2 = tuple(chr(c) for c in range(ord("N"), ord("Z") + 1))  # N - Z (13)
-SUB_ZONES = SUB_ZONES_ROW1 + SUB_ZONES_ROW2  # All 26 zones A - Z
-
-# Two-tier outer sub-ring spanning 220 degrees centered on the "Zone" slice (0 deg = right)
-SUB_CENTER_DEG = 0.0
-SUB_TOTAL_SPAN_DEG = 220.0
-SUB_GAP_DEG = 1.6
 
 # Right-side outer curved wing for Layer Up (top half) / Layer Down (bottom half)
 LAYER_WING_INNER = 144.0
@@ -100,7 +84,7 @@ class WheelItem:
 
 WHEEL_ITEMS: tuple[WheelItem, ...] = (
     WheelItem("pick_axis", "Next Box", "Pick 3D Axis", "axis", (0.96, 0.62, 0.08, 0.96)),
-    WheelItem("zone_menu", "Zone", "Search / manage zones", "zone", (0.22, 0.74, 0.97, 0.96)),
+    WheelItem("name_color", "Name/Color", "Rename & Paint", "zone", (0.22, 0.74, 0.97, 0.96)),
     WheelItem("toggle_rough", "Rough", "Rough / Smooth", "rough", (0.66, 0.33, 0.97, 0.96)),
     WheelItem("apply", "Apply", "Bake Cuts", "check", (0.18, 0.83, 0.48, 0.98)),
     WheelItem("delete", "Delete", "Remove Box", "cross", (0.94, 0.27, 0.27, 0.96)),
@@ -110,7 +94,7 @@ WHEEL_ITEMS: tuple[WheelItem, ...] = (
     WheelItem("draw_edit", "Draw Cut", "Carve / Keep / Add", "pen", (0.96, 0.25, 0.37, 0.96)),
 )
 
-ZONE_SLICE_INDEX = 1
+STYLE_SLICE_INDEX = 1
 VIEW_SLICE_INDEX = 7
 _active_wheel: "FDT_OT_cutter_wheel_menu | None" = None
 _active_view_wheel: "FDT_OT_view_mode_wheel_menu | None" = None
@@ -122,25 +106,6 @@ def _slice_angles(index: int, count: int) -> tuple[float, float]:
     a_end_deg = 90.0 - index * span - (GAP_DEG * 0.5)
     a_start_deg = 90.0 - (index + 1) * span + (GAP_DEG * 0.5)
     return math.radians(a_start_deg), math.radians(a_end_deg)
-
-
-def _sub_zone_angles(index: int, count: int = len(SUB_ZONES_ROW1)) -> tuple[float, float]:
-    """Return (start_rad, end_rad) for an outer Zone sub-ring wedge (13 wedges per tier)."""
-    span = SUB_TOTAL_SPAN_DEG / count
-    top_deg = SUB_CENTER_DEG + SUB_TOTAL_SPAN_DEG * 0.5
-    a_end_deg = top_deg - index * span - (SUB_GAP_DEG * 0.5)
-    a_start_deg = top_deg - (index + 1) * span + (SUB_GAP_DEG * 0.5)
-    return math.radians(a_start_deg), math.radians(a_end_deg)
-
-
-def _iter_sub_zone_cells():
-    """Yield (zone_letter, r_in, r_out, a0, a1) for all 26 zones (A-M inner tier, N-Z outer tier)."""
-    for idx, letter in enumerate(SUB_ZONES_ROW1):
-        a0, a1 = _sub_zone_angles(idx, len(SUB_ZONES_ROW1))
-        yield letter, SUB_MID_INNER, SUB_MID_OUTER, a0, a1
-    for idx, letter in enumerate(SUB_ZONES_ROW2):
-        a0, a1 = _sub_zone_angles(idx, len(SUB_ZONES_ROW2))
-        yield letter, SUB_FAR_INNER, SUB_FAR_OUTER, a0, a1
 
 
 def build_wedge_geometry(
@@ -212,33 +177,6 @@ def hit_test_wheel(
     cw_from_top = (90.0 - ang_deg) % 360.0
     span = 360.0 / count
     return int(cw_from_top // span) % count
-
-
-def hit_test_zone_subring(
-    mouse_x: float,
-    mouse_y: float,
-    cx: float,
-    cy: float,
-) -> str | None:
-    """Return Zone letter ('A'..'Z') if mouse is inside either tier of the Zone sub-ring, else None."""
-    dx = mouse_x - cx
-    dy = mouse_y - cy
-    dist = math.hypot(dx, dy)
-    if dist < (SUB_MID_INNER - 6.0) or dist > (SUB_FAR_OUTER + 18.0):
-        return None
-
-    ang_deg = math.degrees(math.atan2(dy, dx))
-    top_deg = SUB_CENTER_DEG + SUB_TOTAL_SPAN_DEG * 0.5
-    bot_deg = SUB_CENTER_DEG - SUB_TOTAL_SPAN_DEG * 0.5
-    if ang_deg > top_deg or ang_deg < bot_deg:
-        return None
-
-    row = SUB_ZONES_ROW1 if dist <= (SUB_MID_OUTER + 3.0) else SUB_ZONES_ROW2
-    span = SUB_TOTAL_SPAN_DEG / len(row)
-    idx = int((top_deg - ang_deg) // span)
-    if 0 <= idx < len(row):
-        return row[idx]
-    return None
 
 
 def hit_test_layer_wing(
@@ -477,7 +415,7 @@ def _draw_centered_text(
 
 
 class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
-    """Custom GPU Radial Donut Wheel Menu with icons; Zone opens the shared registry picker."""
+    """Custom GPU Radial Donut Wheel Menu with icons; Name/Color opens the shared style popup."""
 
     bl_idname = "fdt.cutter_wheel_menu"
     bl_label = "FullDestruc Radial Wheel"
@@ -487,8 +425,6 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
     _cx: float = 0.0
     _cy: float = 0.0
     _hovered: int | None = None
-    _zone_sub_open: bool = False
-    _hovered_zone: str | None = None
     _hovered_layer: str | None = None
     _cutter_name: str = ""
 
@@ -522,9 +458,8 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
         count = len(WHEEL_ITEMS)
         cx, cy = self._cx, self._cy
         obj = bpy.data.objects.get(self._cutter_name)
-        current_zone = str(obj.get("fdt_cutter_zone", "A") or "A") if obj is not None else "A"
         scene = getattr(bpy.context, "scene", None)
-        current_token = zone_registry.zone_token(current_zone, scene)
+        current_label = obj.name if obj is not None else self._cutter_name
         settings = getattr(scene, "fdt_settings", None) if scene is not None else None
         cur_view = str(getattr(settings, "preview_display_mode", "ALL") or "ALL") if settings is not None else "ALL"
         cur_layer_num, total_cutters = self._get_layer_info(scene)
@@ -532,7 +467,7 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
 
         # 1. Draw main curved donut slices + vector icons
         for idx, item in enumerate(WHEEL_ITEMS):
-            is_hover = (idx == self._hovered) or (idx == ZONE_SLICE_INDEX and self._zone_sub_open)
+            is_hover = idx == self._hovered
             is_active_view = item.id == "view_mode" and cur_view != "ALL"
             a0, a1 = _slice_angles(idx, count)
             r_in = INNER_RADIUS + (2.0 if is_hover else 0.0)
@@ -573,74 +508,44 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
             icon_col = (0.08, 0.08, 0.08, 1.0) if is_hover else (item.accent[0], item.accent[1], item.accent[2], 1.0)
             _draw_vector_icon(shader, item.icon, ix, iy, 9.0, icon_col)
 
-        # 2. Zone is now a searchable popup; the legacy sub-ring is never drawn.
-        #    (Geometry/hit-test helpers are kept only for test compatibility.)
-        if False:
-            for z_letter, r_in, r_out_base, a0, a1 in _iter_sub_zone_cells():
-                is_z_hover = z_letter == self._hovered_zone
-                is_z_cur = z_letter == current_zone
-                zr, zg, zb, _ = apple_bite.get_zone_color(z_letter)
+        # 2. Right-side outer curved wing: Top half = Layer Up (ABOVE), Bottom half = Layer Down (BELOW)
+        for wid, _lbl, _hint, icon_name, acc, deg0, deg1 in LAYER_WING_ITEMS:
+            is_w_hover = (self._hovered_layer == wid) and can_reorder
+            a0 = math.radians(deg0)
+            a1 = math.radians(deg1)
+            r_in = LAYER_WING_INNER + (2.0 if is_w_hover else 0.0)
+            r_out = LAYER_WING_OUTER + (6.0 if is_w_hover else 0.0)
+            tris, outline = build_wedge_geometry(cx, cy, r_in, r_out, a0, a1, steps=18)
 
-                r_out = r_out_base + (5.0 if is_z_hover else 0.0)
-                tris, outline = build_wedge_geometry(cx, cy, r_in, r_out, a0, a1, steps=8)
+            if not can_reorder:
+                fill_col = (0.12, 0.13, 0.16, 0.52)
+                rim_col = (0.45, 0.48, 0.55, 0.35)
+                icon_col = (0.55, 0.58, 0.65, 0.50)
+            elif is_w_hover:
+                fill_col = acc
+                rim_col = (1.0, 1.0, 1.0, 0.98)
+                icon_col = (0.06, 0.06, 0.08, 1.0)
+            else:
+                fill_col = (0.12, 0.14, 0.19, 0.90)
+                rim_col = (acc[0], acc[1], acc[2], 0.78)
+                icon_col = (acc[0], acc[1], acc[2], 1.0)
 
-                if is_z_hover:
-                    fill_col = (zr, zg, zb, 0.98)
-                elif is_z_cur:
-                    fill_col = (zr * 0.55, zg * 0.55, zb * 0.55, 0.90)
-                else:
-                    fill_col = (0.14, 0.16, 0.21, 0.88)
+            b_wf = batch_for_shader(shader, "TRIS", {"pos": tris})
+            shader.bind()
+            shader.uniform_float("color", fill_col)
+            b_wf.draw(shader)
 
-                batch_z = batch_for_shader(shader, "TRIS", {"pos": tris})
-                shader.bind()
-                shader.uniform_float("color", fill_col)
-                batch_z.draw(shader)
+            gpu.state.line_width_set(2.2 if is_w_hover else 1.4)
+            b_wl = batch_for_shader(shader, "LINE_LOOP", {"pos": outline})
+            shader.bind()
+            shader.uniform_float("color", rim_col)
+            b_wl.draw(shader)
 
-                gpu.state.line_width_set(2.0 if (is_z_hover or is_z_cur) else 1.1)
-                rim_col = (1.0, 1.0, 1.0, 0.95) if is_z_hover else (zr, zg, zb, 0.78)
-                batch_zl = batch_for_shader(shader, "LINE_LOOP", {"pos": outline})
-                shader.bind()
-                shader.uniform_float("color", rim_col)
-                batch_zl.draw(shader)
-        else:
-            # Right-side outer curved wing: Top half = Layer Up (ABOVE), Bottom half = Layer Down (BELOW)
-            for wid, _lbl, _hint, icon_name, acc, deg0, deg1 in LAYER_WING_ITEMS:
-                is_w_hover = (self._hovered_layer == wid) and can_reorder
-                a0 = math.radians(deg0)
-                a1 = math.radians(deg1)
-                r_in = LAYER_WING_INNER + (2.0 if is_w_hover else 0.0)
-                r_out = LAYER_WING_OUTER + (6.0 if is_w_hover else 0.0)
-                tris, outline = build_wedge_geometry(cx, cy, r_in, r_out, a0, a1, steps=18)
-
-                if not can_reorder:
-                    fill_col = (0.12, 0.13, 0.16, 0.52)
-                    rim_col = (0.45, 0.48, 0.55, 0.35)
-                    icon_col = (0.55, 0.58, 0.65, 0.50)
-                elif is_w_hover:
-                    fill_col = acc
-                    rim_col = (1.0, 1.0, 1.0, 0.98)
-                    icon_col = (0.06, 0.06, 0.08, 1.0)
-                else:
-                    fill_col = (0.12, 0.14, 0.19, 0.90)
-                    rim_col = (acc[0], acc[1], acc[2], 0.78)
-                    icon_col = (acc[0], acc[1], acc[2], 1.0)
-
-                b_wf = batch_for_shader(shader, "TRIS", {"pos": tris})
-                shader.bind()
-                shader.uniform_float("color", fill_col)
-                b_wf.draw(shader)
-
-                gpu.state.line_width_set(2.2 if is_w_hover else 1.4)
-                b_wl = batch_for_shader(shader, "LINE_LOOP", {"pos": outline})
-                shader.bind()
-                shader.uniform_float("color", rim_col)
-                b_wl.draw(shader)
-
-                a_mid = (a0 + a1) * 0.5
-                r_mid = (LAYER_WING_INNER + LAYER_WING_OUTER) * 0.5 + (3.0 if is_w_hover else 0.0)
-                ix = cx + r_mid * math.cos(a_mid)
-                iy = cy + r_mid * math.sin(a_mid) + 9.0
-                _draw_vector_icon(shader, icon_name, ix, iy, 8.0, icon_col)
+            a_mid = (a0 + a1) * 0.5
+            r_mid = (LAYER_WING_INNER + LAYER_WING_OUTER) * 0.5 + (3.0 if is_w_hover else 0.0)
+            ix = cx + r_mid * math.cos(a_mid)
+            iy = cy + r_mid * math.sin(a_mid) + 9.0
+            _draw_vector_icon(shader, icon_name, ix, iy, 8.0, icon_col)
 
         # 3. Draw center hub disk
         hub_tris, hub_ring = build_disk_geometry(cx, cy, INNER_RADIUS - 4.0, steps=36)
@@ -650,13 +555,13 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
         batch_hub.draw(shader)
 
         gpu.state.line_width_set(1.8)
-        if self._hovered_zone is not None:
-            hub_rim_col = apple_bite.get_zone_color(self._hovered_zone)
-        elif self._hovered_layer is not None:
+        if self._hovered_layer is not None:
             w_item = next((w for w in LAYER_WING_ITEMS if w[0] == self._hovered_layer), None)
             hub_rim_col = w_item[4] if (w_item is not None and can_reorder) else (0.50, 0.52, 0.58, 0.65)
         elif self._hovered is not None:
             hub_rim_col = WHEEL_ITEMS[self._hovered].accent
+        elif obj is not None:
+            hub_rim_col = apple_bite.get_cutter_color(obj)
         else:
             hub_rim_col = (0.45, 0.50, 0.60, 0.70)
 
@@ -671,7 +576,7 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
         # 4. Labels on main slices (below icon)
         font_id = 0
         for idx, item in enumerate(WHEEL_ITEMS):
-            is_hover = (idx == self._hovered) or (idx == ZONE_SLICE_INDEX and self._zone_sub_open)
+            is_hover = idx == self._hovered
             a0, a1 = _slice_angles(idx, count)
             a_mid = (a0 + a1) * 0.5
             r_mid = (INNER_RADIUS + OUTER_RADIUS) * 0.5 + (HOVER_POP * 0.5 if is_hover else 0.0)
@@ -681,35 +586,23 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
             lbl = f"View: {VIEW_MODE_SHORT.get(cur_view, 'All')}" if item.id == "view_mode" else item.label
             _draw_centered_text(font_id, lbl, tx, ty, 13 if is_hover else 12, txt_col)
 
-        # 5. Labels on the Layer Wing (zone labels now live in the popup)
-        if False:
-            for z_letter, r_in, r_out_base, a0, a1 in _iter_sub_zone_cells():
-                a_mid = (a0 + a1) * 0.5
-                is_z_hover = z_letter == self._hovered_zone
-                r_mid = (r_in + r_out_base) * 0.5 + (2.5 if is_z_hover else 0.0)
-                tx = cx + r_mid * math.cos(a_mid)
-                ty = cy + r_mid * math.sin(a_mid)
-                txt_col = (0.08, 0.08, 0.08, 1.0) if is_z_hover else (0.96, 0.97, 1.0, 0.98)
-                _draw_centered_text(font_id, z_letter, tx, ty, 14 if is_z_hover else 12, txt_col)
-        else:
-            for wid, lbl, _hint, _icon, _acc, deg0, deg1 in LAYER_WING_ITEMS:
-                is_w_hover = (self._hovered_layer == wid) and can_reorder
-                a_mid = math.radians((deg0 + deg1) * 0.5)
-                r_mid = (LAYER_WING_INNER + LAYER_WING_OUTER) * 0.5 + (3.0 if is_w_hover else 0.0)
-                tx = cx + r_mid * math.cos(a_mid)
-                ty = cy + r_mid * math.sin(a_mid) - 10.0
-                if not can_reorder:
-                    txt_col = (0.55, 0.58, 0.65, 0.55)
-                elif is_w_hover:
-                    txt_col = (0.06, 0.06, 0.08, 1.0)
-                else:
-                    txt_col = (0.94, 0.96, 0.99, 0.96)
-                _draw_centered_text(font_id, lbl, tx, ty, 12 if is_w_hover else 11, txt_col)
+        # 5. Labels on the Layer Wing
+        for wid, lbl, _hint, _icon, _acc, deg0, deg1 in LAYER_WING_ITEMS:
+            is_w_hover = (self._hovered_layer == wid) and can_reorder
+            a_mid = math.radians((deg0 + deg1) * 0.5)
+            r_mid = (LAYER_WING_INNER + LAYER_WING_OUTER) * 0.5 + (3.0 if is_w_hover else 0.0)
+            tx = cx + r_mid * math.cos(a_mid)
+            ty = cy + r_mid * math.sin(a_mid) - 10.0
+            if not can_reorder:
+                txt_col = (0.55, 0.58, 0.65, 0.55)
+            elif is_w_hover:
+                txt_col = (0.06, 0.06, 0.08, 1.0)
+            else:
+                txt_col = (0.94, 0.96, 0.99, 0.96)
+            _draw_centered_text(font_id, lbl, tx, ty, 12 if is_w_hover else 11, txt_col)
 
-        # 6. Center hub text (shows active Zone + current Layer # when idle)
-        if self._hovered_zone is not None:
-            _draw_centered_text(font_id, f"Zone {self._hovered_zone}", cx, cy, 13, (1.0, 0.95, 0.80, 1.0))
-        elif self._hovered_layer is not None:
+        # 6. Center hub text (shows cutter name + current Layer # when idle)
+        if self._hovered_layer is not None:
             if not can_reorder:
                 _draw_centered_text(font_id, "Need 2+", cx, cy, 11, (0.72, 0.75, 0.82, 0.90))
             else:
@@ -719,29 +612,16 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
         elif self._hovered is not None:
             _draw_centered_text(font_id, WHEEL_ITEMS[self._hovered].hint, cx, cy, 11, (1.0, 0.95, 0.80, 1.0))
         else:
-            _draw_centered_text(font_id, f"Zone {current_token}", cx, cy + 7.0, 12, (0.92, 0.94, 0.98, 0.98))
+            short_lbl = (current_label or "Cut")[:10]
+            _draw_centered_text(font_id, short_lbl, cx, cy + 7.0, 12, (0.92, 0.94, 0.98, 0.98))
             _draw_centered_text(font_id, f"Layer #{cur_layer_num}", cx, cy - 9.0, 10, (0.70, 0.78, 0.92, 0.92))
-
-    def _assign_zone(self, context: bpy.types.Context, zone_letter: str) -> None:
-        from ..props import set_active_zone_silent
-
-        obj = bpy.data.objects.get(self._cutter_name)
-        settings = getattr(context.scene, "fdt_settings", None)
-        if settings is not None:
-            set_active_zone_silent(settings, zone_letter)
-        if obj is not None:
-            apple_bite.set_cutters_zone(context, [obj], zone_letter)
-            self._cutter_name = obj.name
-            if settings is not None:
-                token = zone_registry.zone_token(zone_letter, context.scene)
-                settings.last_status = f"Set '{obj.name}' to Zone {token}"
 
     def _execute_item(self, context: bpy.types.Context, item_id: str) -> None:
         cname = self._cutter_name
         if item_id == "pick_axis":
             bpy.ops.fdt.applebite_pick_axis("INVOKE_DEFAULT")
-        elif item_id == "zone_menu":
-            bpy.ops.fdt.zone_picker("INVOKE_DEFAULT", cutter_name=cname)
+        elif item_id == "name_color":
+            bpy.ops.fdt.cutter_name_color_popup("INVOKE_DEFAULT", cutter_name=cname)
         elif item_id == "toggle_rough":
             bpy.ops.fdt.applebite_toggle_rough(cutter_name=cname)
         elif item_id == "apply":
@@ -767,7 +647,6 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
             changed = new_main != self._hovered or new_layer != self._hovered_layer
             if changed:
                 self._hovered = new_main
-                self._hovered_zone = None
                 self._hovered_layer = new_layer
                 if context.area:
                     context.area.tag_redraw()
@@ -791,11 +670,10 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
                 return {"FINISHED"}
 
             picked = hit_test_wheel(mx, my, self._cx, self._cy)
-            if picked == ZONE_SLICE_INDEX:
-                # Close the radial wheel, then open the shared searchable zone popup.
+            if picked == STYLE_SLICE_INDEX:
                 cname = self._cutter_name
                 self._cleanup(context)
-                bpy.ops.fdt.zone_picker("INVOKE_DEFAULT", cutter_name=cname)
+                bpy.ops.fdt.cutter_name_color_popup("INVOKE_DEFAULT", cutter_name=cname)
                 return {"FINISHED"}
 
             if picked is not None and WHEEL_ITEMS[picked].id == "view_mode":
@@ -826,8 +704,6 @@ class FDT_OT_cutter_wheel_menu(bpy.types.Operator):
         self._cx = float(event.mouse_region_x)
         self._cy = float(event.mouse_region_y)
         self._hovered = None
-        self._zone_sub_open = False
-        self._hovered_zone = None
         self._hovered_layer = None
         _active_wheel = self
 

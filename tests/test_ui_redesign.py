@@ -88,24 +88,24 @@ def _assert_non_overlapping(layout: viewport_hud.DockLayout) -> None:
 
 
 def test_u03_viewport_dock_progressive_phases_and_rebar() -> None:
-    # Phase A (0 cutters): only Zone, +Add Box, Draw, Cancel — NO View or APPLY!
-    la = viewport_hud.compute_dock_layout(1280.0, "APPLE_PHASE_A", zone_token="B")
+    # Phase A (0 cutters): only Cutter Style, +Add Box, Draw, Cancel — NO View or APPLY!
+    la = viewport_hud.compute_dock_layout(1280.0, "APPLE_PHASE_A", cutter_label="Color")
     ids_a = [b.slot_id for b in la.buttons]
-    assert ids_a == ["zone", "add_box", "draw", "cancel_zero"], ids_a
+    assert ids_a == ["cutter_style", "add_box", "draw", "cancel_zero"], ids_a
     assert "apply" not in ids_a and "view" not in ids_a
     _assert_non_overlapping(la)
 
-    # Phase B (>= 1 cutter, Material set): Zone, +Box, Draw, View, APPLY, Pause (NO Cancel next to APPLY!)
+    # Phase B (>= 1 cutter, Material set): Cutter Style, +Box, Draw, View, APPLY, Pause (NO Cancel next to APPLY!)
     lb = viewport_hud.compute_dock_layout(
         1280.0,
         "APPLE_PHASE_B",
-        zone_token="B",
+        cutter_label="ID-A_VIS-!B",
         active_cutters=12,
         total_cutters=12,
         has_cut_material=True,
     )
     ids_b = [b.slot_id for b in lb.buttons]
-    assert ids_b == ["zone", "add_box", "draw", "view", "apply", "pause"], ids_b
+    assert ids_b == ["cutter_style", "add_box", "draw", "view", "apply", "pause"], ids_b
     apply_btn = next(b for b in lb.buttons if b.slot_id == "apply")
     assert apply_btn.style == "hero_green" and apply_btn.enabled is True
     assert "12" in apply_btn.label
@@ -138,7 +138,7 @@ def test_u04_viewport_dock_responsive_narrow_and_dpi() -> None:
     narrow = viewport_hud.compute_dock_layout(
         500.0,
         "APPLE_PHASE_B",
-        zone_token="LongZoneToken",
+        cutter_label="ID-A_VIS-!B#LongName",
         active_cutters=7,
         total_cutters=7,
         ui_scale=1.0,
@@ -183,9 +183,9 @@ def test_u05_viewport_dock_all_muted_and_no_output_guards() -> None:
 def test_u06_popovers_draw_and_idle_dock_poll() -> None:
     from FullDestruc_Tool.ui.panel_n import (
         FDT_PT_popover_output,
+        FDT_PT_popover_palette,
         FDT_PT_popover_rough,
         FDT_PT_popover_settings,
-        FDT_PT_popover_zones,
     )
 
     class _MockPopLayout:
@@ -229,7 +229,7 @@ def test_u06_popovers_draw_and_idle_dock_poll() -> None:
 
     for cls in (
         FDT_PT_popover_settings,
-        FDT_PT_popover_zones,
+        FDT_PT_popover_palette,
         FDT_PT_popover_rough,
         FDT_PT_popover_output,
     ):
@@ -241,8 +241,8 @@ def test_u06_popovers_draw_and_idle_dock_poll() -> None:
     # Idle scene must keep 3D Viewport 100% clean (dock poll returns False)
     from FullDestruc_Tool.core import rebar_state, session as sess_mod
 
-    if sess_mod.ACTIVE_SESSION_PROP in bpy.context.scene:
-        del bpy.context.scene[sess_mod.ACTIVE_SESSION_PROP]
+    if sess_mod.SESSION_SCENE_PROP in bpy.context.scene:
+        del bpy.context.scene[sess_mod.SESSION_SCENE_PROP]
     bpy.context.scene.fdt_rebar_settings.rebar_active_sid = ""
     if rebar_state.REGISTRY_PROP in bpy.context.scene:
         del bpy.context.scene[rebar_state.REGISTRY_PROP]

@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ..core import zone_registry
-
 try:
     import bpy.utils.previews as _bpy_previews
 except Exception:
@@ -83,12 +81,10 @@ def closest_zone_dot_name(rgb: tuple[float, float, float]) -> str:
     return best_name
 
 
-def get_zone_dot_icon_kw(zone_key: str, scene=None, fallback: str = "COLOR") -> dict[str, object]:
-    """Return ``icon_kw`` for the colored dot matching ``zone_key``'s registered color."""
+def get_color_dot_icon_kw(rgba, fallback: str = "COLOR") -> dict[str, object]:
+    """Return ``icon_kw`` for the colored dot icon closest to ``rgba``."""
     try:
-        zdef = zone_registry.resolve_zone(zone_key, scene)
-        col = zdef.color
-        dot_name = closest_zone_dot_name((col[0], col[1], col[2]))
+        dot_name = closest_zone_dot_name((float(rgba[0]), float(rgba[1]), float(rgba[2])))
     except Exception:
         dot_name = "zone_c0"
     return icon_kw(dot_name, fallback=fallback)

@@ -94,15 +94,14 @@ def main() -> None:
             gpu_imposter.ImposterCutterDesc(
                 name=f"Box_{i:03d}",
                 layer_idx=i,
-                zone_letter=chr(ord("A") + (i % 8)),
-                zone_rgba=(0.1 * (i % 8), 0.5, 0.8, 1.0),
+                color_rgba=(0.1 * (i % 8), 0.5, 0.8, 1.0),
                 is_obb=True,
                 inv_obb_mat=inv_i,
                 selected_in_pieces=(i % 2 == 0),
             )
         )
     # Add 2 special (Rough/Freehand) cutters mixed into the list
-    descs.insert(0, gpu_imposter.ImposterCutterDesc("Rough_Top", 0, "A", (1.0, 0.2, 0.1, 1.0), False, None, True))
+    descs.insert(0, gpu_imposter.ImposterCutterDesc("Rough_Top", 0, (1.0, 0.2, 0.1, 1.0), False, None, True))
     for k, d in enumerate(descs):
         d.layer_idx = k
 
@@ -205,7 +204,7 @@ def main() -> None:
     stub_gp.is_active = lambda: True
     stub_gp.has_target_gpu_state = lambda: True
     stub_gp.tag_redraw = lambda: redraw_calls.__setitem__(0, redraw_calls[0] + 1)
-    stub_gp.get_selected_cutter_zones = lambda: set()
+    stub_gp.get_selected_cutter_names = lambda: set()
     stub_gp.end_drag_preview = lambda: gpu_imposter.release()
     stub_gp.begin_drag_preview = lambda *a, **k: None
     stub_gp.register = lambda: None
@@ -221,15 +220,16 @@ def main() -> None:
         session_id="S_IMP",
         cutters=[types.SimpleNamespace(name="Cutter_01", rough=False)],
         get_target_objects=lambda: [mock_target],
-        get_valid_cutters=lambda include_muted=False: [(mock_cutter, "A")],
+        get_valid_cutters=lambda include_muted=False: [(mock_cutter, (1.0, 0.5, 0.12, 1.0))],
     )
     stub_sess = types.ModuleType("addon.core.session")
+    stub_sess.DEFAULT_CUTTER_COLOR = (1.0, 0.5, 0.12, 1.0)
     stub_sess.load_session = lambda sc: mock_session
     stub_sess.load_session_readonly = lambda sc: mock_session
+    stub_sess.save_session = lambda *a, **k: None
     sys.modules["addon.core.session"] = stub_sess
 
     stub_ab = types.ModuleType("addon.core.apple_bite")
-    stub_ab.get_zone_color = lambda z: (1.0, 0.5, 0.12, 1.0)
     stub_ab.submit_rust_session_async_delta = lambda sc, dg, dirty_cutter_names=None: (
         rust_submits.append(set(dirty_cutter_names) if dirty_cutter_names else None),
         {"Suzanne": 42},
@@ -246,7 +246,7 @@ def main() -> None:
     for f in range(30):
         mock_cutter.matrix_world = _MockMatrix(_rot_z_matrix(0.0, tx=0.1 * f, ty=0.0, tz=0.0))
         handled = live_sync._try_handle_imposter_drag(
-            mock_scene, mock_session, mock_settings, [(mock_cutter, "A")], {"Cutter_01"}, order_changed=False
+            mock_scene, mock_session, mock_settings, [(mock_cutter, (1.0, 0.5, 0.12, 1.0))], {"Cutter_01"}, order_changed=False
         )
         assert handled, "Imposter must handle 4M-tri Suzanne drag in AUTO mode!"
 

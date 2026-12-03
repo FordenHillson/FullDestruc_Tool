@@ -8,7 +8,8 @@ from contextlib import contextmanager
 import bpy
 from PySide6 import QtCore, QtGui, QtWidgets  # type: ignore
 
-from ..core import apple_bite, rebar_state, zone_registry
+from ..core import apple_bite, rebar_state
+from ..core.session import normalize_rgba
 from ..core.session import SESSION_SCENE_PROP, load_session, load_session_readonly
 from ..ops import rebar_ops
 from . import icons
@@ -482,7 +483,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowStaysOnTopHint)
         self.setStyleSheet(DARK_STYLESHEET)
 
-        self._zone_buttons: dict[str, QtWidgets.QPushButton] = {}
+        self._palette_buttons: list[tuple[QtWidgets.QPushButton, tuple[float, float, float, float]]] = []
         self._last_cutter_sig: tuple = ()
         self._last_mat_sig: tuple = ()
         self._last_rebar_mat_sig: tuple = ()
@@ -707,72 +708,50 @@ class FullDestrucWindow(QtWidgets.QWidget):
         s2_l.setContentsMargins(10, 10, 10, 10)
         s2_l.setSpacing(7)
 
-        # 1-Row Zone Strip + collapsible Quick Zones drawer
-        z_row = QtWidgets.QHBoxLayout()
-        z_row.setSpacing(5)
-        self.zone_swatch = QtWidgets.QLabel()
-        self.zone_swatch.setFixedSize(14, 14)
-        self.zone_swatch.setStyleSheet("border-radius: 7px; background-color: #f59e0b;")
+        # 1-Row Name & Painting Color Strip + collapsible 8-Swatch Palette drawer
+        c_row = QtWidgets.QHBoxLayout()
+        c_row.setSpacing(5)
+        self.btn_color_swatch = QtWidgets.QPushButton("")
+        self.btn_color_swatch.setFixedSize(26, 26)
+        self.btn_color_swatch.setToolTip("Pick Painting Color (sets Active Brush Color & paints selected cutters)")
+        self.btn_color_swatch.setStyleSheet("border-radius: 5px; background-color: #ff801f; border: 1px solid #4a546b;")
+        self.btn_color_swatch.clicked.connect(self._on_pick_custom_color)
 
-        self.cmb_zone = QtWidgets.QComboBox()
-        self.cmb_zone.setEditable(True)
-        self.cmb_zone.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
-        completer = self.cmb_zone.completer()
-        if completer is not None:
-            completer.setFilterMode(QtCore.Qt.MatchContains)
-            completer.setCompletionMode(QtWidgets.QCompleter.PopupCompletion)
-        self.cmb_zone.currentIndexChanged.connect(self._on_zone_combo_changed)
+        self.txt_cutter_name = QtWidgets.QLineEdit()
+        self.txt_cutter_name.setPlaceholderText("Brush Color (select cutter to rename)")
+        self.txt_cutter_name.setMaxLength(63)
+        self.txt_cutter_name.editingFinished.connect(self._on_cutter_name_edited)
 
-        self.btn_zone_drawer = QtWidgets.QPushButton("")
-        self.btn_zone_drawer.setIcon(_qicon("zones_grid"))
-        self.btn_zone_drawer.setFixedSize(30, 28)
-        self.btn_zone_drawer.setCheckable(True)
-        self.btn_zone_drawer.setToolTip("Quick Zones (A-H) & Manage Zone Registry")
-        self.btn_zone_drawer.toggled.connect(lambda c: self.zone_drawer.setVisible(c))
+        self.btn_palette_drawer = QtWidgets.QPushButton("")
+        self.btn_palette_drawer.setIcon(_qicon("zones_grid"))
+        self.btn_palette_drawer.setFixedSize(30, 28)
+        self.btn_palette_drawer.setCheckable(True)
+        self.btn_palette_drawer.setToolTip("Quick Painting Palette (8 Swatches)")
+        self.btn_palette_drawer.toggled.connect(lambda c: self.palette_drawer.setVisible(c))
 
-        z_row.addWidget(self.zone_swatch)
-        z_row.addWidget(self.cmb_zone, 1)
-        z_row.addWidget(self.btn_zone_drawer)
-        s2_l.addLayout(z_row)
+        c_row.addWidget(self.btn_color_swatch)
+        c_row.addWidget(self.txt_cutter_name, 1)
+        c_row.addWidget(self.btn_palette_drawer)
+        s2_l.addLayout(c_row)
 
-        self.zone_drawer = QtWidgets.QWidget()
-        zd_l = QtWidgets.QVBoxLayout(self.zone_drawer)
-        zd_l.setContentsMargins(0, 2, 0, 2)
-        zd_l.setSpacing(5)
-        zone_grid = QtWidgets.QGridLayout()
-        zone_grid.setSpacing(4)
-        initial_zones = zone_registry.load_zones(getattr(bpy.context, "scene", None))[:8]
-        for idx, zdef in enumerate(initial_zones):
-            btn = QtWidgets.QPushButton(zdef.token)
-            btn.setObjectName("ZoneBtn")
-            btn.clicked.connect(lambda _chk=False, z=zdef.key: self._set_zone(z))
-            self._zone_buttons[zdef.key] = btn
-            zone_grid.addWidget(btn, idx // 4, idx % 4)
-        zd_l.addLayout(zone_grid)
-
-        zm_row = QtWidgets.QHBoxLayout()
-        zm_row.setSpacing(4)
-        btn_z_new = QtWidgets.QPushButton("New Zone")
-        btn_z_new.setIcon(_qicon("plus_add"))
-        btn_z_new.clicked.connect(
-            lambda _c=False: self._run_invoke_op(bpy.ops.fdt.zone_manage, action="NEW", zone_key=self._active_zone_key())
-        )
-        btn_z_edit = QtWidgets.QPushButton("Edit")
-        btn_z_edit.setIcon(_qicon("rename_pen"))
-        btn_z_edit.clicked.connect(
-            lambda _c=False: self._run_invoke_op(bpy.ops.fdt.zone_manage, action="RENAME", zone_key=self._active_zone_key())
-        )
-        btn_z_del = QtWidgets.QPushButton("Delete")
-        btn_z_del.setIcon(_qicon("trash_red"))
-        btn_z_del.clicked.connect(
-            lambda _c=False: self._run_invoke_op(bpy.ops.fdt.zone_manage, action="DELETE", zone_key=self._active_zone_key())
-        )
-        zm_row.addWidget(btn_z_new)
-        zm_row.addWidget(btn_z_edit)
-        zm_row.addWidget(btn_z_del)
-        zd_l.addLayout(zm_row)
-        self.zone_drawer.setVisible(False)
-        s2_l.addWidget(self.zone_drawer)
+        self.palette_drawer = QtWidgets.QWidget()
+        pd_l = QtWidgets.QVBoxLayout(self.palette_drawer)
+        pd_l.setContentsMargins(0, 2, 0, 2)
+        pd_l.setSpacing(4)
+        pal_grid = QtWidgets.QGridLayout()
+        pal_grid.setSpacing(4)
+        for idx, (label, rgba) in enumerate(apple_bite.COLOR_PALETTE):
+            btn = QtWidgets.QPushButton(label[:6])
+            r, g, b = int(rgba[0] * 255), int(rgba[1] * 255), int(rgba[2] * 255)
+            btn.setStyleSheet(
+                f"background-color: rgb({r}, {g}, {b}); color: #111; font-weight: bold; padding: 3px; border-radius: 4px;"
+            )
+            btn.clicked.connect(lambda _chk=False, col=rgba: self._apply_palette_color(col))
+            self._palette_buttons.append((btn, rgba))
+            pal_grid.addWidget(btn, idx // 4, idx % 4)
+        pd_l.addLayout(pal_grid)
+        self.palette_drawer.setVisible(False)
+        s2_l.addWidget(self.palette_drawer)
 
         # 2x2 Add Cutters Grid
         add_grid = QtWidgets.QGridLayout()
@@ -821,7 +800,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
 
         quick_row = QtWidgets.QHBoxLayout()
         quick_row.setSpacing(6)
-        self.chk_zone_grid = QtWidgets.QCheckBox("Zone Grid")
+        self.chk_zone_grid = QtWidgets.QCheckBox("Cut Grid")
         self.chk_zone_grid.setChecked(True)
         self.chk_zone_grid.toggled.connect(self._on_zone_grid_toggled)
         self.chk_rough = QtWidgets.QCheckBox("Rough Edge")
@@ -932,7 +911,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.chk_keep_main = QtWidgets.QCheckBox("Main Mesh")
         self.chk_keep_main.setChecked(True)
         self.chk_keep_main.toggled.connect(self._on_keep_main_toggled)
-        self.chk_keep_pieces = QtWidgets.QCheckBox("Zone Pieces")
+        self.chk_keep_pieces = QtWidgets.QCheckBox("Cut Pieces")
         self.chk_keep_pieces.setChecked(True)
         self.chk_keep_pieces.toggled.connect(self._on_keep_pieces_toggled)
         keep_row.addWidget(self.chk_keep_main)
@@ -948,11 +927,6 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.chk_line_backfaces.setChecked(True)
         self.chk_line_backfaces.toggled.connect(self._on_line_backfaces_toggled)
         od_l.addWidget(self.chk_line_backfaces)
-
-        btn_ren_obj = QtWidgets.QPushButton("Rename Selected Objects")
-        btn_ren_obj.setIcon(_qicon("rename_pen"))
-        btn_ren_obj.clicked.connect(lambda: self._run_invoke_op(bpy.ops.fdt.rename_popup))
-        od_l.addWidget(btn_ren_obj)
         self.output_drawer.setVisible(False)
         pb_l.addWidget(self.output_drawer)
 
@@ -1191,23 +1165,34 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.output_drawer.setVisible(checked)
         self.btn_output_toggle.setText("▾ Output Options" if checked else "▸ Output Options")
 
-    def _active_zone_key(self) -> str:
-        idx = self.cmb_zone.currentIndex()
-        if idx >= 0:
-            data = self.cmb_zone.itemData(idx)
-            if data:
-                return str(data)
-        settings = getattr(bpy.context.scene, "fdt_settings", None)
-        return str(getattr(settings, "active_zone", "A") or "A")
+    def _apply_palette_color(self, rgba: tuple[float, float, float, float], cutter_name: str = "") -> None:
+        self._run_op(bpy.ops.fdt.applebite_pick_palette_color, color=rgba, cutter_name=cutter_name)
 
-    def _set_zone(self, zone: str) -> None:
-        self._run_op(bpy.ops.fdt.applebite_set_zone, zone=zone)
+    def _on_pick_custom_color(self, cutter_name: str = "") -> None:
+        scene = getattr(bpy.context, "scene", None)
+        if cutter_name:
+            obj = bpy.data.objects.get(cutter_name)
+            cur = apple_bite.get_cutter_color(obj) if obj is not None else apple_bite.get_active_brush_color(scene)
+        else:
+            active_c = apple_bite.get_active_session_cutter(bpy.context)
+            cur = apple_bite.get_cutter_color(active_c) if active_c is not None else apple_bite.get_active_brush_color(scene)
+        initial = QtGui.QColor(int(cur[0] * 255), int(cur[1] * 255), int(cur[2] * 255))
+        picked = QtWidgets.QColorDialog.getColor(initial, self, "Pick Cutter Color")
+        if picked.isValid():
+            rgba = (picked.redF(), picked.greenF(), picked.blueF(), 1.0)
+            self._apply_palette_color(rgba, cutter_name=cutter_name)
 
-    def _on_zone_combo_changed(self, _index: int) -> None:
-        key = self._active_zone_key()
-        settings = getattr(bpy.context.scene, "fdt_settings", None)
-        if key and (settings is None or str(getattr(settings, "active_zone", "A")) != key):
-            self._set_zone(key)
+    def _on_cutter_name_edited(self) -> None:
+        desired = self.txt_cutter_name.text().strip()
+        if not desired:
+            return
+        with blender_view3d_override():
+            cutter = apple_bite.get_active_session_cutter(bpy.context)
+            if cutter is not None and cutter.name != desired:
+                apple_bite.rename_cutter(bpy.context, cutter, desired)
+        self._last_ab_refresh_sig = None
+        _tag_all_view3d_redraw()
+        self.refresh_from_blender()
 
     def _on_engine_changed(self, index: int) -> None:
         val = self.cmb_engine.itemData(index)
@@ -1703,7 +1688,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
         sig = (
             active_name,
             tuple(
-                (c.name, c.zone, zone_registry.zone_token(c.zone, bpy.context.scene), c.muted, c.rough)
+                (c.name, tuple(round(float(x), 3) for x in normalize_rgba(c.color)), c.muted, c.rough)
                 for c in session.cutters
             ),
         )
@@ -1730,13 +1715,15 @@ class FullDestrucWindow(QtWidgets.QWidget):
             grip.setFixedWidth(34)
             grip.setStyleSheet("color: #8f9bb0; font-weight: bold; font-size: 11px; background: transparent;")
 
-            r, g, b, _ = apple_bite.get_zone_color(entry.zone)
+            c_obj = bpy.data.objects.get(entry.name)
+            r, g, b, _ = apple_bite.get_cutter_color(c_obj, entry)
             rgb_hex = f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
 
-            btn_z = QtWidgets.QPushButton(zone_registry.zone_token(entry.zone, bpy.context.scene)[:10])
-            btn_z.setFixedWidth(26)
-            btn_z.setStyleSheet(f"background-color: {rgb_hex}; color: #111; font-weight: bold; padding: 2px;")
-            btn_z.clicked.connect(lambda _=False, n=entry.name: self._run_op(bpy.ops.fdt.applebite_cycle_zone, cutter_name=n))
+            btn_c = QtWidgets.QPushButton("")
+            btn_c.setFixedSize(18, 18)
+            btn_c.setToolTip("Pick color for this cutter")
+            btn_c.setStyleSheet(f"background-color: {rgb_hex}; border-radius: 9px; border: 1px solid #4a546b;")
+            btn_c.clicked.connect(lambda _=False, n=entry.name: self._on_pick_custom_color(cutter_name=n))
 
             lbl_name = QtWidgets.QLabel(entry.name)
             lbl_name.setStyleSheet("color: #e6eaf2; padding-left: 2px; background: transparent;")
@@ -1778,7 +1765,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
             btn_del.clicked.connect(lambda _=False, n=entry.name: self._run_op(bpy.ops.fdt.applebite_delete_cutter, cutter_name=n))
 
             row_l.addWidget(grip)
-            row_l.addWidget(btn_z)
+            row_l.addWidget(btn_c)
             row_l.addWidget(lbl_name, 1)
             row_l.addWidget(btn_up)
             row_l.addWidget(btn_dn)
@@ -1904,12 +1891,15 @@ class FullDestrucWindow(QtWidgets.QWidget):
             active_obj = getattr(context, "active_object", None)
             active_name = active_obj.name if active_obj is not None else ""
             raw_sess = scene.get(SESSION_SCENE_PROP, "") if session is not None else ""
-            raw_zones = scene.get(zone_registry.REGISTRY_PROP, "")
             cut_mat = getattr(settings, "cut_material", None) if settings is not None else None
             cut_mat_name = cut_mat.name if cut_mat is not None else ""
+            brush_col_sig = (
+                tuple(round(float(x), 3) for x in normalize_rgba(getattr(settings, "active_cutter_color", None)))
+                if settings is not None
+                else ()
+            )
             ab_sig = (
                 raw_sess,
-                raw_zones,
                 len(bpy.data.objects),
                 len(bpy.data.materials),
                 active_name,
@@ -1917,7 +1907,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
                 len(bpy.data.collections),
                 getattr(context, "mode", ""),
                 cut_mat_name,
-                str(getattr(settings, "active_zone", "A")) if settings else "A",
+                brush_col_sig,
                 bool(getattr(settings, "enable_rough", False)) if settings else False,
                 bool(getattr(settings, "apply_keep_result", True)) if settings else True,
                 bool(getattr(settings, "apply_keep_pieces", True)) if settings else True,
@@ -2006,53 +1996,35 @@ class FullDestrucWindow(QtWidgets.QWidget):
                 self.btn_hero_commit.setText(f"APPLY · {active_c} {cut_word}" if active_c > 0 else "APPLY")
 
                 if not has_output:
-                    self.summary_label.setText("⚠ Output: None (enable Main Mesh or Zone Pieces)")
+                    self.summary_label.setText("⚠ Output: None (enable Main Mesh or Cut Pieces)")
                     self.summary_label.setStyleSheet("color: #f87171; font-size: 11px; font-weight: bold;")
                 elif active_c == 0:
                     self.summary_label.setText("All cutters muted — unmute to apply")
                     self.summary_label.setStyleSheet("color: #fbbf24; font-size: 11px;")
                 else:
                     summary = apple_bite.get_apply_preview_summary(scene)
-                    zone_str = ", ".join(
-                        f"{zone_registry.zone_token(z, scene)}({n})"
-                        for z, n in sorted(summary["zone_counts"].items())
-                    ) or "None"
-                    self.summary_label.setText(f"Output: Main {summary['main_count']} · {zone_str}")
+                    pw = "Piece" if summary["piece_count"] == 1 else "Pieces"
+                    self.summary_label.setText(f"Output: Main {summary['main_count']} · {summary['piece_count']} {pw}")
                     self.summary_label.setStyleSheet("color: #a6b2c6; font-size: 11px;")
 
             self._rebuild_cutter_rows(session)
 
             if settings is not None:
-                active_z = str(settings.active_zone or "A")
-                zdef_cur = zone_registry.resolve_zone(active_z, scene)
-                zr, zg, zb = zdef_cur.color[0], zdef_cur.color[1], zdef_cur.color[2]
-                self.zone_swatch.setStyleSheet(
-                    f"border-radius: 7px; background-color: rgb({int(zr * 255)}, {int(zg * 255)}, {int(zb * 255)});"
+                active_c = apple_bite.get_active_session_cutter(context, session)
+                if active_c is not None:
+                    cr, cg, cb, _ = apple_bite.get_cutter_color(active_c)
+                    self.txt_cutter_name.setEnabled(True)
+                    if not self.txt_cutter_name.hasFocus() and self.txt_cutter_name.text() != active_c.name:
+                        self.txt_cutter_name.setText(active_c.name)
+                else:
+                    cr, cg, cb, _ = apple_bite.get_active_brush_color(scene)
+                    self.txt_cutter_name.setEnabled(False)
+                    if not self.txt_cutter_name.hasFocus() and self.txt_cutter_name.text():
+                        self.txt_cutter_name.setText("")
+                self.btn_color_swatch.setStyleSheet(
+                    f"border-radius: 5px; background-color: rgb({int(cr * 255)}, {int(cg * 255)}, {int(cb * 255)}); "
+                    "border: 1px solid #4a546b;"
                 )
-
-                zdefs = zone_registry.load_zones(scene)
-                zone_items = [(z.key, z.token, z.key) for z in zdefs]
-                sig = tuple(zone_items)
-                if getattr(self, "_zone_items_sig", None) != sig:
-                    self._zone_items_sig = sig
-                    self.cmb_zone.blockSignals(True)
-                    self.cmb_zone.clear()
-                    for key, label, _desc in zone_items:
-                        self.cmb_zone.addItem(label, key)
-                    self.cmb_zone.blockSignals(False)
-                active_idx = next((i for i, (key, _l, _d) in enumerate(zone_items) if key == active_z), -1)
-                if active_idx >= 0 and self.cmb_zone.currentIndex() != active_idx:
-                    self.cmb_zone.blockSignals(True)
-                    self.cmb_zone.setCurrentIndex(active_idx)
-                    self.cmb_zone.blockSignals(False)
-                for btn, zdef in zip(self._zone_buttons.values(), zdefs[: len(self._zone_buttons)]):
-                    if btn.text() != zdef.token:
-                        btn.setText(zdef.token)
-                    is_act = zdef.key == active_z
-                    if btn.property("active") != is_act:
-                        btn.setProperty("active", is_act)
-                        btn.style().unpolish(btn)
-                        btn.style().polish(btn)
 
                 if self.chk_rough.isChecked() != bool(settings.enable_rough):
                     self.chk_rough.blockSignals(True)

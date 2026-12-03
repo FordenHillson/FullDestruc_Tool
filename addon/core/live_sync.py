@@ -24,7 +24,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 
 from . import gpu_imposter, gpu_preview, profiler, rust_bridge
-from .session import load_session, load_session_readonly
+from .session import DEFAULT_CUTTER_COLOR, load_session, load_session_readonly, save_session
 
 _IS_SYNCING: bool = False
 _LAST_CUTTER_STATES: dict[str, dict[str, tuple]] = {}
@@ -314,9 +314,9 @@ def _gpu_poll_timer() -> float | None:
         cut_mat = apple_bite._get_cut_material(scene)
         use_delta = rust_bridge.supports_delta_gpu()
 
-        zone_by_name: dict[str, tuple[tuple[float, float, float, float], str]] | None = None
-        zone_letters: list[str] | None = None
-        zone_colors: list[tuple[float, float, float, float]] | None = None
+        cutter_meta_by_name: dict[str, tuple[tuple[float, float, float, float], str]] | None = None
+        cutter_names: list[str] | None = None
+        cutter_colors: list[tuple[float, float, float, float]] | None = None
 
         all_caught_up = True
         for orig in targets:
@@ -332,17 +332,16 @@ def _gpu_poll_timer() -> float | None:
                     last_seen = res["job_id"]
                     src_materials = [orig.data.materials[i] for i in range(len(orig.data.materials))]
 
-                    if zone_by_name is None:
-                        zone_by_name = {}
-                        for c_obj, z_raw in active_cutters:
-                            z_let = str(z_raw or "A").strip() or "A"
-                            zone_by_name[c_obj.name] = (apple_bite.get_zone_color(z_let), z_let)
+                    if cutter_meta_by_name is None:
+                        cutter_meta_by_name = {}
+                        for c_obj, rgba in active_cutters:
+                            cutter_meta_by_name[c_obj.name] = (rgba, c_obj.name)
 
                     piece_meta_by_id: dict[int, tuple[tuple[float, float, float, float], str]] = {}
                     for cid in res["ordered_piece_ids"]:
                         cname = rust_bridge.get_cutter_name_for_id(session.session_id, cid)
-                        meta = zone_by_name.get(cname)
-                        piece_meta_by_id[cid] = meta if meta is not None else ((1.0, 0.5, 0.12, 1.0), "A")
+                        meta = cutter_meta_by_name.get(cname)
+                        piece_meta_by_id[cid] = meta if meta is not None else (DEFAULT_CUTTER_COLOR, cname or "")
 
                     gpu_preview.apply_target_gpu_delta(
                         orig.name,
@@ -390,14 +389,14 @@ def _gpu_poll_timer() -> float | None:
                     _LAST_SEEN_JOB_IDS[jkey] = res["job_id"]
                     last_seen = res["job_id"]
                     src_materials = [orig.data.materials[i] for i in range(len(orig.data.materials))]
-                    if zone_letters is None:
-                        zone_letters = [str(zone or "A").strip() or "A" for _, zone in active_cutters]
-                        zone_colors = [apple_bite.get_zone_color(z) for z in zone_letters]
+                    if cutter_names is None:
+                        cutter_names = [c_obj.name for c_obj, _ in active_cutters]
+                        cutter_colors = [rgba for _, rgba in active_cutters]
                     p_list = []
                     for idx, p_subs in enumerate(res["pieces"]):
-                        z_col = zone_colors[idx] if idx < len(zone_colors) else (1.0, 0.5, 0.12, 1.0)
-                        z_let = zone_letters[idx] if idx < len(zone_letters) else "A"
-                        p_list.append((p_subs, z_col, z_let))
+                        c_col = cutter_colors[idx] if idx < len(cutter_colors) else DEFAULT_CUTTER_COLOR
+                        c_name = cutter_names[idx] if idx < len(cutter_names) else ""
+                        p_list.append((p_subs, c_col, c_name))
 
                     gpu_preview.update_target_gpu_batches(
                         orig.name,
@@ -533,16 +532,15 @@ def _try_handle_imposter_drag(
     from . import apple_bite
 
     rough_names = {e.name for e in session.cutters if bool(getattr(e, "rough", False))}
-    sel_zones = (
-        gpu_preview.get_selected_cutter_zones()
+    sel_cutters = (
+        gpu_preview.get_selected_cutter_names()
         if str(getattr(settings, "preview_display_mode", "ALL") or "ALL").upper() == "PIECES"
         else set()
     )
     ok = gpu_imposter.activate_imposter_drag(
         active_cutters,
-        apple_bite.get_zone_color,
         rough_names=rough_names,
-        selected_zones=sel_zones,
+        selected_cutters=sel_cutters,
     )
     if not ok:
         return False
@@ -675,6 +673,32 @@ def _on_depsgraph_update(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph)
 
     from . import apple_bite as _ab
 
+    # Fast Outliner F2 rename reconciliation: persist new cutter names without detaching from session!
+    if any(c.name not in bpy.data.objects for c in session.cutters):
+        _IS_SYNCING = True
+        try:
+            ro_names = {c.cid: c.name for c in session.cutters if c.cid}
+            full_sess = load_session(scene)
+            if full_sess is not None:
+                renamed_map = full_sess.reconcile_cutter_names()
+                for entry in full_sess.cutters:
+                    old_n = ro_names.get(entry.cid)
+                    if old_n and old_n != entry.name:
+                        renamed_map[old_n] = entry.name
+                if renamed_map:
+                    save_session(scene, full_sess)
+                    if gpu_preview.is_active():
+                        for old_n, new_n in renamed_map.items():
+                            gpu_preview.rename_cutter_state(old_n, new_n)
+                    record_current_cutter_states(scene)
+                    session = load_session_readonly(scene)
+                    if session is None:
+                        return
+        except Exception as exc:
+            print(f"[FullDestruc_Tool] Cutter rename reconcile error: {exc}")
+        finally:
+            _IS_SYNCING = False
+
     # O(1) guard before scanning scene.objects for Shift+D / Alt+D / Ctrl+C+V duplicates!
     cols = session.get_collections()
     cutters_col = cols.get("cutters")
@@ -767,19 +791,19 @@ def _on_depsgraph_update(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph)
                         c_obj.display_type = want_disp
 
     settings = getattr(scene, "fdt_settings", None)
-    # In Direct Mesh mode + Piece Only, keep visible pieces synced to the selected cutter zone(s)
+    # In Direct Mesh mode + Piece Only, keep visible pieces synced to the selected cutter(s)
     if (
         settings is not None
         and not gpu_preview.is_active()
         and getattr(settings, "preview_display_mode", "ALL") == "PIECES"
     ):
-        sel_zones = gpu_preview.get_selected_cutter_zones()
+        sel_cutters = gpu_preview.get_selected_cutter_names()
         pcs_col = cols.get("pieces")
         if pcs_col is not None:
             for o in pcs_col.objects:
                 if o.type == "MESH":
-                    pz = str(o.get("fdt_piece_zone", "A") or "A").strip() or "A"
-                    want_hide = bool(sel_zones) and (pz not in sel_zones)
+                    pc = str(o.get("fdt_piece_cutter", "") or "")
+                    want_hide = bool(sel_cutters) and (pc not in sel_cutters)
                     if bool(o.hide_get()) != want_hide:
                         try:
                             o.hide_set(want_hide)

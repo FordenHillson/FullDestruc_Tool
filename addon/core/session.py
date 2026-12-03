@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass, field
 
 import bpy
@@ -10,20 +11,101 @@ import bpy
 SESSION_SCENE_PROP = "fdt_applebite_session_json"
 SESSION_COL_META_PROP = "fdt_session_meta_json"
 OBJ_SESSION_ID_PROP = "fdt_session_id"
+CUTTER_ID_PROP = "fdt_cutter_id"
+CUTTER_COLOR_PROP = "fdt_cutter_color"
+CUTTER_LABEL_PROP = "fdt_cutter_label"
 
 HISTORY_ROOT_NAME = "_FDT_History"
 ACTIVE_ROOT_NAME = "_FDT_Active"
 HISTORY_GROUP_PREFIX = "FDT_Hist_"
 PASS_COL_PREFIX = "FDT_Pass_"
 LEGACY_BITE_PREFIX = "FDT_Bite_"
+PARKED_CUTTER_PREFIX = "_FDT_Cutter_"
+
+# 8-color painting palette (also used as fallback for legacy A-Z zone files)
+CUTTER_COLOR_PALETTE: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
+    ("Orange", (1.00, 0.50, 0.12, 1.0)),
+    ("Sky Blue", (0.20, 0.65, 1.00, 1.0)),
+    ("Green", (0.25, 0.88, 0.42, 1.0)),
+    ("Purple", (0.76, 0.36, 1.00, 1.0)),
+    ("Yellow", (1.00, 0.86, 0.20, 1.0)),
+    ("Cyan", (0.18, 0.90, 0.88, 1.0)),
+    ("Pink", (1.00, 0.36, 0.68, 1.0)),
+    ("Red", (1.00, 0.26, 0.26, 1.0)),
+)
+DEFAULT_CUTTER_COLOR: tuple[float, float, float, float] = CUTTER_COLOR_PALETTE[0][1]
+
+
+def new_cutter_id() -> str:
+    """Return a short stable cutter identity so Outliner F2 renames never detach cutters."""
+    return f"c_{uuid.uuid4().hex[:8]}"
+
+
+def normalize_rgba(
+    raw,
+    fallback: tuple[float, float, float, float] = DEFAULT_CUTTER_COLOR,
+) -> tuple[float, float, float, float]:
+    """Coerce any 3- or 4-element color sequence into a clamped RGBA tuple."""
+    if raw is None:
+        return fallback
+    try:
+        vals = [float(x) for x in raw]
+        if len(vals) >= 4:
+            return (
+                max(0.0, min(1.0, vals[0])),
+                max(0.0, min(1.0, vals[1])),
+                max(0.0, min(1.0, vals[2])),
+                max(0.0, min(1.0, vals[3])),
+            )
+        if len(vals) == 3:
+            return (
+                max(0.0, min(1.0, vals[0])),
+                max(0.0, min(1.0, vals[1])),
+                max(0.0, min(1.0, vals[2])),
+                1.0,
+            )
+    except Exception:
+        pass
+    return fallback
+
+
+def legacy_zone_to_color(zone_value) -> tuple[float, float, float, float]:
+    """Map legacy A-Z zone strings from older .blend files onto a deterministic palette color."""
+    text = str(zone_value or "").strip().upper()
+    if not text:
+        return DEFAULT_CUTTER_COLOR
+    letter = next((ch for ch in text if "A" <= ch <= "Z"), "A")
+    idx = (ord(letter) - ord("A")) % len(CUTTER_COLOR_PALETTE)
+    return CUTTER_COLOR_PALETTE[idx][1]
+
+
+def _read_obj_cutter_color(
+    obj: bpy.types.Object | None,
+    fallback: tuple[float, float, float, float] = DEFAULT_CUTTER_COLOR,
+) -> tuple[float, float, float, float]:
+    if obj is None:
+        return fallback
+    raw = obj.get(CUTTER_COLOR_PROP)
+    if raw is not None:
+        return normalize_rgba(raw, fallback=fallback)
+    legacy_z = obj.get("fdt_cutter_zone")
+    if legacy_z is not None:
+        return legacy_zone_to_color(legacy_z)
+    return fallback
 
 
 @dataclass
 class CutterEntry:
     name: str
-    zone: str = "A"
+    cid: str = ""
+    color: tuple[float, float, float, float] = DEFAULT_CUTTER_COLOR
+    label: str = ""
     muted: bool = False
     rough: bool = False
+
+    @property
+    def display_name(self) -> str:
+        return self.label or self.name
 
 
 @dataclass
@@ -58,7 +140,14 @@ class AppleBiteSession:
             "final_col_name": self.final_col_name,
             "target_names": list(self.target_names),
             "cutters": [
-                {"name": c.name, "zone": c.zone, "muted": bool(c.muted), "rough": bool(c.rough)}
+                {
+                    "name": c.name,
+                    "cid": c.cid,
+                    "color": list(normalize_rgba(c.color)),
+                    "label": c.label or c.name,
+                    "muted": bool(c.muted),
+                    "rough": bool(c.rough),
+                }
                 for c in self.cutters
             ],
             "reedit_hidden_names": list(self.reedit_hidden_names),
@@ -70,16 +159,30 @@ class AppleBiteSession:
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppleBiteSession":
-        cutters = [
-            CutterEntry(
-                name=item["name"],
-                zone=item.get("zone", "A"),
-                muted=bool(item.get("muted", False)),
-                rough=bool(item.get("rough", False)),
+        cutters: list[CutterEntry] = []
+        for item in data.get("cutters", []):
+            if not isinstance(item, dict) or "name" not in item:
+                continue
+            cname = str(item["name"])
+            raw_col = item.get("color")
+            if raw_col is not None:
+                rgba = normalize_rgba(raw_col)
+            else:
+                rgba = legacy_zone_to_color(item.get("zone"))
+            cid = str(item.get("cid") or "")
+            label = str(item.get("label") or "")
+            if not label and not cname.startswith(PARKED_CUTTER_PREFIX):
+                label = cname
+            cutters.append(
+                CutterEntry(
+                    name=cname,
+                    cid=cid,
+                    color=rgba,
+                    label=label,
+                    muted=bool(item.get("muted", False)),
+                    rough=bool(item.get("rough", False)),
+                )
             )
-            for item in data.get("cutters", [])
-            if isinstance(item, dict) and "name" in item
-        ]
         sid = data["session_id"]
         root_col_name = data["root_col_name"]
         root_sid = str(data.get("root_session_id") or sid)
@@ -121,18 +224,83 @@ class AppleBiteSession:
             if name in bpy.data.objects
         ]
 
-    def get_valid_cutters(self, include_muted: bool = False) -> list[tuple[bpy.types.Object, str]]:
-        valid: list[tuple[bpy.types.Object, str]] = []
+    def reconcile_cutter_names(self) -> dict[str, str]:
+        """Reconcile cutter entries with Outliner F2 renames via stable ``fdt_cutter_id``.
+
+        Returns ``{old_name: new_name}`` for any cutters whose Blender object was renamed.
+        """
+        renamed_map: dict[str, str] = {}
+        objs = bpy.data.objects
+        by_cid: dict[str, bpy.types.Object] | None = None
+
+        for entry in self.cutters:
+            obj = objs.get(entry.name)
+            if obj is None and entry.cid:
+                if by_cid is None:
+                    by_cid = {}
+                    cutters_col = bpy.data.collections.get(self.cutters_col_name)
+                    if cutters_col is not None:
+                        for c_obj in cutters_col.objects:
+                            c_cid = str(c_obj.get(CUTTER_ID_PROP, "") or "")
+                            if c_cid:
+                                by_cid[c_cid] = c_obj
+                    for c_obj in objs:
+                        c_cid = str(c_obj.get(CUTTER_ID_PROP, "") or "")
+                        if c_cid and c_cid not in by_cid:
+                            by_cid[c_cid] = c_obj
+                found = by_cid.get(entry.cid)
+                if found is not None and found.type == "MESH":
+                    old_name = entry.name
+                    entry.name = found.name
+                    if not found.name.startswith(PARKED_CUTTER_PREFIX):
+                        entry.label = found.name
+                        try:
+                            found[CUTTER_LABEL_PROP] = found.name
+                        except Exception:
+                            pass
+                    renamed_map[old_name] = found.name
+                    obj = found
+
+            if obj is not None:
+                if not entry.cid:
+                    existing_cid = str(obj.get(CUTTER_ID_PROP, "") or "")
+                    entry.cid = existing_cid or new_cutter_id()
+                if str(obj.get(CUTTER_ID_PROP, "") or "") != entry.cid:
+                    try:
+                        obj[CUTTER_ID_PROP] = entry.cid
+                    except Exception:
+                        pass
+                if not obj.name.startswith(PARKED_CUTTER_PREFIX):
+                    entry.label = obj.name
+
+        if renamed_map:
+            pieces_col = bpy.data.collections.get(self.pieces_col_name)
+            if pieces_col is not None:
+                for p_obj in pieces_col.objects:
+                    old_c = str(p_obj.get("fdt_piece_cutter", "") or "")
+                    if old_c in renamed_map:
+                        try:
+                            p_obj["fdt_piece_cutter"] = renamed_map[old_c]
+                        except Exception:
+                            pass
+
+        return renamed_map
+
+    def get_valid_cutters(
+        self, include_muted: bool = False
+    ) -> list[tuple[bpy.types.Object, tuple[float, float, float, float]]]:
+        valid: list[tuple[bpy.types.Object, tuple[float, float, float, float]]] = []
         for entry in self.cutters:
             obj = bpy.data.objects.get(entry.name)
             if obj is not None and obj.type == "MESH":
-                zone = str(obj.get("fdt_cutter_zone", entry.zone) or entry.zone)
-                entry.zone = zone
+                rgba = _read_obj_cutter_color(obj, fallback=normalize_rgba(entry.color))
+                entry.color = rgba
                 if include_muted or not entry.muted:
-                    valid.append((obj, zone))
+                    valid.append((obj, rgba))
         return valid
 
     def prune_missing(self) -> None:
+        self.reconcile_cutter_names()
         existing_names = set(bpy.data.objects.keys())
         self.target_names = [n for n in self.target_names if n in existing_names]
         self.cutters = [c for c in self.cutters if c.name in existing_names]
@@ -331,10 +499,15 @@ def load_stored_session_by_id(session_id: str) -> AppleBiteSession | None:
     if cutters_col is not None and not sess.cutters:
         for obj in cutters_col.objects:
             if obj.type == "MESH":
+                cid = str(obj.get(CUTTER_ID_PROP, "") or "") or new_cutter_id()
+                obj[CUTTER_ID_PROP] = cid
+                label = str(obj.get(CUTTER_LABEL_PROP, "") or "") or obj.name
                 sess.cutters.append(
                     CutterEntry(
                         name=obj.name,
-                        zone=str(obj.get("fdt_cutter_zone", "A") or "A"),
+                        cid=cid,
+                        color=_read_obj_cutter_color(obj),
+                        label=label,
                         muted=False,
                         rough=bool(obj.get("fdt_cutter_rough", False)),
                     )
@@ -518,7 +691,7 @@ def _count_baked_objects_for_session(sess: AppleBiteSession) -> int:
 
 
 def _format_pass_source_label(sess: AppleBiteSession, depth: int) -> str:
-    """Return a short human-readable description of what this pass cut (e.g. 'Base', 'Main', 'Zone A')."""
+    """Return a short human-readable description of what this pass cut (e.g. 'Base', 'Main', 'Cut_01')."""
     if depth == 0:
         return "Base"
     if not sess.target_names:
@@ -526,34 +699,28 @@ def _format_pass_source_label(sess: AppleBiteSession, depth: int) -> str:
     import re
 
     first = sess.target_names[0]
-    m = re.search(r"_FDST_ID-([A-Za-z0-9_#-]+)", first)
-    if m is not None:
-        tok = m.group(1)
-        return f"Zone {tok}" if len(tok) <= 8 else tok[:10]
     if re.search(r"_Cut(?:\.\d+)?$", first):
         return "Main"
     clean = re.sub(r"\.\d+$", "", first)
-    return clean[:10]
+    return clean[:12]
 
 
-def _format_pass_zones_label(sess: AppleBiteSession, scene: bpy.types.Scene | None) -> str:
-    """Return a concise zone summary for this pass's cutters, e.g. '[A]' or '[A, B]'."""
-    from . import zone_registry
-
-    tokens: list[str] = []
+def _format_pass_cutters_label(sess: AppleBiteSession, scene: bpy.types.Scene | None = None) -> str:
+    """Return a concise cutter-name summary for this pass, e.g. '[Cut_01]' or '[ID-A, ID-B]'."""
+    names: list[str] = []
     seen: set[str] = set()
     active_entries = [c for c in sess.cutters if not c.muted]
     source_entries = active_entries if active_entries else list(sess.cutters)
     for entry in source_entries:
-        tok = zone_registry.zone_token(entry.zone, scene)
-        if tok not in seen:
-            seen.add(tok)
-            tokens.append(tok)
-    if not tokens:
+        lbl = (entry.label or entry.name)[:14]
+        if lbl and lbl not in seen:
+            seen.add(lbl)
+            names.append(lbl)
+    if not names:
         return "(0c)"
-    if len(tokens) <= 2:
-        return "[" + ",".join(tokens) + "]"
-    return f"[{tokens[0]},{tokens[1]}+{len(tokens) - 2}]"
+    if len(names) <= 2:
+        return "[" + ",".join(names) + "]"
+    return f"[{names[0]},{names[1]}+{len(names) - 2}]"
 
 
 def get_cut_history_tree(
@@ -587,15 +754,15 @@ def get_cut_history_tree(
         baked_count = _count_baked_objects_for_session(sess)
         p_idx = sess.pass_index if sess.pass_index > 1 or depth == 0 else (depth + 1)
         src_lbl = _format_pass_source_label(sess, depth)
-        zones_lbl = _format_pass_zones_label(sess, scene)
+        cutters_lbl = _format_pass_cutters_label(sess, scene)
 
         if depth == 0:
             tree_prefix = ""
-            display_label = f"P{p_idx} {src_lbl} → {zones_lbl}"
+            display_label = f"P{p_idx} {src_lbl} → {cutters_lbl}"
         else:
             branch = "└ " if is_last else "├ "
             tree_prefix = "".join(prefix_parts) + branch
-            display_label = f"P{p_idx} {src_lbl} → {zones_lbl}"
+            display_label = f"P{p_idx} {src_lbl} → {cutters_lbl}"
 
         nodes.append(
             {
@@ -606,7 +773,7 @@ def get_cut_history_tree(
                 "depth": depth,
                 "label": sid,
                 "source_label": src_lbl,
-                "zones_label": zones_lbl,
+                "cutters_label": cutters_lbl,
                 "display_label": display_label,
                 "tree_prefix": tree_prefix,
                 "cutter_count": cutter_count,

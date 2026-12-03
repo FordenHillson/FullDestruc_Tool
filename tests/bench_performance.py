@@ -7,10 +7,9 @@ Exercises:
    - Measures Main Thread submit latency, delta poll + GPU VRAM patch latency, and Rust worker latency
 2. Python Hot-Path Micro-Benchmarks (500 Cutters):
    - `session.load_session_readonly` vs raw `json.loads`
-   - `zone_registry.resolve_zone` / `zone_token` O(1) cache
    - `profiler.record_eval` buffered disk logging
    - `live_sync._on_depsgraph_update` dirty-only O(1) filtering & O(1) adopt guard
-   - `gpu_preview` chunked VRAM delta patch, per-zone piece bucketing, lazy `piece_wire`,
+   - `gpu_preview` chunked VRAM delta patch, per-cutter piece bucketing, lazy `piece_wire`,
      and zero-rebuild batched cutter wireframes (`_draw_session_cutters_xray`)
    - `viewport_hud._draw_dock_post_pixel` cached GPU batch replay (0 allocs/frame)
 
@@ -250,6 +249,9 @@ class _MockObjCollection:
     def get(self, name: str):
         return self._by_name.get(name)
 
+    def keys(self):
+        return list(self._by_name.keys())
+
     def __len__(self) -> int:
         return len(self._items)
 
@@ -271,7 +273,7 @@ class _MockScene:
             imposter_drag_mode="OFF",
             show_viewport_dock=True,
             ui_active_tool="APPLE_BITE",
-            active_zone="A",
+            active_cutter_color=(1.0, 0.5, 0.12, 1.0),
             preview_display_mode="ALL",
             show_zone_grid=True,
             zone_grid_size=0.35,
@@ -615,7 +617,7 @@ def main():
     sys.modules["addon.core"] = core_pkg
     sys.modules["addon.ui"] = ui_pkg
 
-    from addon.core import gpu_preview, live_sync, profiler, rust_bridge, session as sess_mod, zone_registry
+    from addon.core import gpu_preview, live_sync, profiler, rust_bridge, session as sess_mod
 
     print("=" * 72)
     print("  FullDestruc_Tool v2.0 Python + Rust C-ABI Performance Stress Suite")
@@ -631,9 +633,9 @@ def main():
     print(f"[PASS] Rust C-ABI loaded: version={ver}, supports_delta_gpu={rust_bridge.supports_delta_gpu()}")
 
     # ------------------------------------------------------------------
-    # 2. Session & Zone Registry Cache Benchmark (500 Cutters)
+    # 2. Session Cache Benchmark (500 Cutters)
     # ------------------------------------------------------------------
-    zones_list = ["A", "B", "C", "D", "E", "F", "G", "H"]
+    palette = [rgba for _, rgba in sess_mod.CUTTER_COLOR_PALETTE]
     root_col = bpy.data.collections.new("FDT_Bite_S1")
     cutters_col = bpy.data.collections.new("FDT_Cutters_S1")
     results_col = bpy.data.collections.new("FDT_Results_S1")
@@ -655,18 +657,20 @@ def main():
         cx = -46.0 + gx * 3.8
         cy = -46.0 + gy * 4.8
         cz = 1.0
-        cname = f"Cutter_S1_ID-{zones_list[i % len(zones_list)]}_{i + 1:03d}"
+        cname = f"Cut_{i + 1:03d}"
         c_obj = _MockObject(cname, cube_mesh, _MockMatrix.Translation((cx, cy, cz)))
-        z = zones_list[i % len(zones_list)]
+        rgba = palette[i % len(palette)]
+        cid = f"c_{i:08x}"
         c_obj["fdt_is_cutter"] = True
-        c_obj["fdt_cutter_zone"] = z
+        c_obj["fdt_cutter_id"] = cid
+        c_obj["fdt_cutter_color"] = list(rgba)
         c_obj["fdt_session_id"] = "S1"
-        c_obj.color = (0.2 + 0.1 * (i % 8), 0.5, 0.9 - 0.08 * (i % 8), 1.0)
+        c_obj.color = rgba
         cutters_col.objects.link(c_obj)
         all_objs.link(c_obj)
         scene.objects.link(c_obj)
         cutter_objs.append(c_obj)
-        cutter_entries.append(sess_mod.CutterEntry(name=cname, zone=z, muted=False, rough=False))
+        cutter_entries.append(sess_mod.CutterEntry(name=cname, cid=cid, color=rgba, label=cname, muted=False, rough=False))
 
     ab_sess = sess_mod.AppleBiteSession(
         session_id="S1",
@@ -696,13 +700,6 @@ def main():
         f"{cached_sess_ms:.2f} ms ({cached_sess_ms / 1000.0:.4f} ms/call) vs raw json.loads {raw_json_ms:.2f} ms "
         f"({raw_json_ms / max(cached_sess_ms, 1e-6):.1f}x faster!)"
     )
-
-    t0 = time.perf_counter()
-    for i in range(1000):
-        zdef = zone_registry.resolve_zone(zones_list[i % len(zones_list)], scene)
-        assert zdef.key == zones_list[i % len(zones_list)]
-    cached_zone_ms = (time.perf_counter() - t0) * 1000.0
-    print(f"[PASS] zone_registry.resolve_zone (x1000): {cached_zone_ms:.2f} ms ({cached_zone_ms / 1000.0:.4f} ms/call)")
 
     # ------------------------------------------------------------------
     # 3. Real C-ABI v200 Layer #1 Priority Check
@@ -756,10 +753,9 @@ def main():
     total_init_ms = (time.perf_counter() - t_init0) * 1000.0
 
     # Apply initial full delta to gpu_preview
-    zone_col_map = {z: (0.2 + 0.1 * i, 0.5, 0.8, 1.0) for i, z in enumerate(zones_list)}
-    zone_by_name = {c.name: (zone_col_map[c["fdt_cutter_zone"]], c["fdt_cutter_zone"]) for c in cutter_objs}
+    cutter_by_name = {c.name: (tuple(c["fdt_cutter_color"]), c.name) for c in cutter_objs}
     meta0 = {
-        cid: zone_by_name.get(rust_bridge.get_cutter_name_for_id("S1", cid), ((1.0, 0.5, 0.1, 1.0), "A"))
+        cid: cutter_by_name.get(rust_bridge.get_cutter_name_for_id("S1", cid), ((1.0, 0.5, 0.1, 1.0), ""))
         for cid in res0["ordered_piece_ids"]
     }
     gpu_preview.begin_drag_preview(ab_sess, grid_size=0.35, show_grid=True, display_mode="ALL")
@@ -783,7 +779,7 @@ def main():
     )
     # Verify lazy piece_wire: 0 wireframes built in ALL mode!
     assert len(state_1m["piece_wire_buckets"]) == 0, "piece_wire should NOT be built in ALL mode!"
-    assert len(state_1m["piece_buckets"]) <= 24, f"Expected <=24 merged piece buckets for 500 pieces, got {len(state_1m['piece_buckets'])}"
+    assert len(state_1m["piece_buckets"]) <= 500, f"Expected <=500 piece buckets for 500 pieces, got {len(state_1m['piece_buckets'])}"
 
     # Drag Box #1 (Layer #1 TOP) for 30 frames via REAL C-ABI v210 Delta + gpu_preview!
     submit_times = []
@@ -815,7 +811,7 @@ def main():
                 time.sleep(0.0005)
         last_jid = res["job_id"]
         meta = {
-            cid: zone_by_name.get(rust_bridge.get_cutter_name_for_id("S1", cid), ((1.0, 0.5, 0.1, 1.0), "A"))
+            cid: cutter_by_name.get(rust_bridge.get_cutter_name_for_id("S1", cid), ((1.0, 0.5, 0.1, 1.0), ""))
             for cid in res["ordered_piece_ids"]
         }
         gpu_preview.apply_target_gpu_delta(
@@ -914,7 +910,9 @@ def main():
         {"Building_1M": 999},
     )[1]
     ab_stub.submit_rust_session_async = lambda sc, dg: {"Building_1M": 999}
-    ab_stub.get_zone_color = lambda z: (1.0, 0.5, 0.1, 1.0)
+    ab_stub.get_active_session_cutter = lambda ctx, sess=None: None
+    ab_stub.get_active_brush_color = lambda sc=None: (1.0, 0.5, 0.1, 1.0)
+    ab_stub.get_cutter_color = lambda obj, entry=None: (1.0, 0.5, 0.1, 1.0)
     ab_stub._get_cut_material = lambda sc: mat_cut
     sys.modules["addon.core.apple_bite"] = ab_stub
 
@@ -953,7 +951,6 @@ def main():
     rebar_stub.load_registry = lambda sc: []
     sys.modules["addon.core.rebar_state"] = rebar_stub
     ab_stub.CUTTER_PROP = "fdt_is_cutter"
-    ab_stub.CUTTER_ZONE_PROP = "fdt_cutter_zone"
 
     from addon.ui import viewport_hud
 
@@ -1025,7 +1022,7 @@ def main():
     giant_mesh = make_cube_mesh("GiantBox_V210_Mesh", half=1.5)
     giant_box = _MockObject("GiantBox_V210", giant_mesh, matrix_world=_MockMatrix.Translation((1.5, 0.0, 0.0)))
     giant_box["fdt_is_cutter"] = True
-    giant_box["fdt_cutter_zone"] = "B"
+    giant_box["fdt_cutter_color"] = [0.2, 0.6, 1.0, 1.0]
 
     jid_v1 = rust_bridge.submit_target_async_delta("S_V210", t_sz_obj, [giant_box], None, mat_cut, 0.5)
     res_v1 = None
@@ -1034,7 +1031,7 @@ def main():
         if res_v1 is None:
             time.sleep(0.001)
     assert len(res_v1["chunk_owners"]) > 0, "Expected v210 chunk_owners flips for giant box!"
-    meta_v1 = {res_v1["ordered_piece_ids"][0]: ((0.2, 0.6, 1.0, 1.0), "B")}
+    meta_v1 = {res_v1["ordered_piece_ids"][0]: ((0.2, 0.6, 1.0, 1.0), giant_box.name)}
     gpu_preview.apply_target_gpu_delta(
         t_sz_obj.name,
         [mat_base],
@@ -1049,7 +1046,7 @@ def main():
     )
     st_sz = gpu_preview._GPU_STATE[t_sz_obj.name]
     owned_cnt = len(st_sz["base_chunk_owner"])
-    assert owned_cnt > 0 and "B" in st_sz["piece_owned_chunks"], "Expected owned interior chunks routed to Piece zone B!"
+    assert owned_cnt > 0 and giant_box.name in st_sz["piece_owned_chunks"], "Expected owned interior chunks routed to giant_box!"
     # Verify draw callback draws owned chunks with 0 VBO allocs
     GPU_COUNTERS["batch_for_shader_calls"] = 0
     gpu_preview._draw_callback()

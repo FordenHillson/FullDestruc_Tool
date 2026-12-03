@@ -46,14 +46,22 @@ class FDT_OT_quick_popup(bpy.types.Operator):
     def draw(self, context):
         layout = self.layout
         settings = context.scene.fdt_settings
+        active_cutter = apple_bite.get_active_session_cutter(context)
 
-        # 1-row Zone strip
-        z_row = layout.row(align=True)
-        z_row.label(text="", **icons.get_zone_dot_icon_kw(settings.active_zone, context.scene))
-        z_row.prop(settings, "active_zone", text="")
-        op_new = z_row.operator("fdt.zone_manage", text="", **icons.icon_kw("plus_add", "ADD"))
-        op_new.action = "NEW"
-        op_new.zone_key = settings.active_zone
+        # 1-row Name + Painting Color strip
+        c_row = layout.row(align=True)
+        col_box = c_row.row(align=True)
+        col_box.ui_units_x = 1.6
+        col_box.prop(settings, "selected_cutter_color", text="")
+        if active_cutter is not None:
+            c_row.prop(settings, "selected_cutter_name", text="")
+        else:
+            c_row.label(text="Active Brush Color", icon="BRUSH_DATA")
+
+        pal = layout.grid_flow(row_major=True, columns=8, even_columns=True, align=True)
+        for _lbl, rgba in apple_bite.COLOR_PALETTE:
+            op = pal.operator("fdt.applebite_pick_palette_color", text="", **icons.get_color_dot_icon_kw(rgba))
+            op.color = rgba
 
         layout.prop(settings, "cutter_size", text="Box Size (m)")
 

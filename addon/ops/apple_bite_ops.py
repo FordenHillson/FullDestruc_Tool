@@ -1,4 +1,4 @@
-"""Blender Operators for Apple Bite v2.1 (Guided UX + Cutter List + Zone Color Overlay)."""
+"""Blender Operators for Apple Bite v2.1 (Guided UX + Cutter List + Per-Cutter Name & Color Overlay)."""
 
 from __future__ import annotations
 
@@ -9,12 +9,18 @@ import bmesh
 import bpy
 import gpu
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringProperty
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 
-from ..core import apple_bite, zone_registry
-from ..core.session import has_active_session, load_session, load_session_readonly
+from ..core import apple_bite
+from ..core.session import (
+    DEFAULT_CUTTER_COLOR,
+    has_active_session,
+    load_session,
+    load_session_readonly,
+    normalize_rgba,
+)
 
 # Track viewport draw handles cleanly so unregister never leaks
 _hud_draw_handle = None
@@ -24,7 +30,7 @@ _zone_grid_shader = None
 _zone_grid_shader_failed = False
 _wire_uniform_shader = None
 _zone_grid_cache_sig = None
-_zone_grid_cache_entries: list[tuple[object, str, str]] = []  # (batch, zone, cutter_name)
+_zone_grid_cache_entries: list[tuple[object, tuple[float, float, float, float], str]] = []  # (batch, rgba, cutter_name)
 _zone_grid_deps_rev: int = 0
 
 
@@ -198,7 +204,8 @@ def _build_zone_grid_cache(context, session, shader) -> list[tuple[object, str, 
             if cr is not None
             else ()
         )
-        cutter_sig.append((entry.name, entry.zone, entry.muted, entry.rough, cr_sig, tok))
+        col_sig = tuple(round(float(x), 3) for x in normalize_rgba(entry.color))
+        cutter_sig.append((entry.name, col_sig, entry.muted, entry.rough, cr_sig, tok))
     settings = getattr(context.scene, "fdt_settings", None)
     rough_sig = (bool(settings.enable_rough),) if settings is not None else ()
     piece_names = tuple(o.name for o in pieces_col.objects)
@@ -209,7 +216,7 @@ def _build_zone_grid_cache(context, session, shader) -> list[tuple[object, str, 
 
     use_rust = settings is not None and getattr(settings, "boolean_solver", "") == "RUST"
     depsgraph = None if use_rust else context.evaluated_depsgraph_get()
-    entries: list[tuple[object, str, str]] = []
+    entries: list[tuple[object, tuple[float, float, float, float], str]] = []
 
     for piece_obj in pieces_col.objects:
         if piece_obj.type != "MESH" or piece_obj.hide_viewport or piece_obj.hide_get():
@@ -267,9 +274,13 @@ def _build_zone_grid_cache(context, session, shader) -> list[tuple[object, str, 
                 fallback = gpu.shader.from_builtin("UNIFORM_COLOR")
                 batch = batch_for_shader(fallback, "TRIS", {"pos": pos_flat})
 
-            zone = str(piece_obj.get(apple_bite.PIECE_ZONE_PROP, "A") or "A").strip() or "A"
             cname = str(piece_obj.get("fdt_piece_cutter", ""))
-            entries.append((batch, zone, cname))
+            c_obj_ref = bpy.data.objects.get(cname) if cname else None
+            if c_obj_ref is not None:
+                rgba = apple_bite.get_cutter_color(c_obj_ref)
+            else:
+                rgba = normalize_rgba(piece_obj.get(apple_bite.PIECE_COLOR_PROP), fallback=DEFAULT_CUTTER_COLOR)
+            entries.append((batch, rgba, cname))
         finally:
             if eval_obj is not None:
                 eval_obj.to_mesh_clear()
@@ -315,8 +326,8 @@ def _draw_zone_grid_overlay(context, session, selected_cutters: set[str]) -> Non
         shader.bind()
         shader.uniform_float("ModelViewProjectionMatrix", mvp)
         shader.uniform_float("grid_size", grid_size)
-        for batch, zone, cname in entries:
-            r, g, b, _ = apple_bite.get_zone_color(zone)
+        for batch, rgba, cname in entries:
+            r, g, b, _ = rgba
             is_sel = cname in selected_cutters
             if is_sel:
                 fill_a, line_a = 0.25, 0.92
@@ -331,8 +342,8 @@ def _draw_zone_grid_overlay(context, session, selected_cutters: set[str]) -> Non
     else:
         fallback = gpu.shader.from_builtin("UNIFORM_COLOR")
         fallback.bind()
-        for batch, zone, cname in entries:
-            r, g, b, _ = apple_bite.get_zone_color(zone)
+        for batch, rgba, cname in entries:
+            r, g, b, _ = rgba
             is_sel = cname in selected_cutters
             if is_sel:
                 alpha = 0.28
@@ -394,7 +405,7 @@ def _draw_zone_wireframes():
             continue
 
         is_sel = entry.name in selected_cutters
-        r, g, b, _ = apple_bite.get_zone_color(entry.zone)
+        r, g, b, _ = apple_bite.get_cutter_color(obj, entry)
         if entry.muted:
             line_w = 1.6 if is_sel else 1.0
             alpha = 0.55 if is_sel else (0.14 if has_sel else 0.25)
@@ -454,12 +465,9 @@ def _draw_hud_callback():
     font_id = 0
     blf.size(font_id, 15)
     blf.color(font_id, 1.0, 0.85, 0.25, 1.0)
-    settings = getattr(context.scene, "fdt_settings", None)
-    zone = settings.active_zone if settings else "A"
-    zone_label = zone_registry.zone_token(zone, context.scene)
     text = (
-        f"[Apple Bite] Zone: {zone_label}  |  "
-        f"Ctrl+RMB: Place Box on Surface  |  Ctrl+Shift+RMB: Pick Mesh Cutter  |  ESC: Stop"
+        "[Apple Bite] Click Place  |  "
+        "Ctrl+RMB: Place Box on Surface  |  Ctrl+Shift+RMB: Pick Mesh Cutter  |  ESC: Stop"
     )
     blf.position(font_id, 24, 42, 0)
     blf.draw(font_id, text)
@@ -475,14 +483,14 @@ def _draw_hud_callback():
             continue
         pos_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, cutter_obj.matrix_world.translation)
         if pos_2d is not None:
-            r, g, b, _ = apple_bite.get_zone_color(entry.zone)
-            zone_label = zone_registry.zone_token(entry.zone, context.scene)
+            r, g, b, _ = apple_bite.get_cutter_color(cutter_obj, entry)
+            cname = entry.display_name
             if entry.muted:
                 blf.color(font_id, 0.6, 0.6, 0.6, 0.8)
-                label = f"[{zone_label}] (พัก)"
+                label = f"[{cname}] (พัก)"
             else:
                 blf.color(font_id, r, g, b, 1.0)
-                label = f"[{zone_label}]"
+                label = f"[{cname}]"
             blf.position(font_id, pos_2d.x + 8, pos_2d.y + 8, 0)
             blf.draw(font_id, label)
 
@@ -903,13 +911,10 @@ class FDT_OT_applebite_add_box(bpy.types.Operator):
     bl_description = "Spawn a new Box Cutter at the center of the selected building, ready to move/scale (G/R/S)"
     bl_options = {"REGISTER", "UNDO"}
 
-    zone: StringProperty(name="Zone", default="", options={"SKIP_SAVE"})
-
     def execute(self, context):
         settings = getattr(context.scene, "fdt_settings", None)
         size = settings.cutter_size if settings else 2.0
-        zone = self.zone or (settings.active_zone if settings else "A")
-        ok, msg, _cutter = apple_bite.add_box_cutter(context, size=size, zone=zone)
+        ok, msg, _cutter = apple_bite.add_box_cutter(context, size=size)
         if ok:
             _ensure_wire_overlay()
         _set_status(context, msg)
@@ -924,13 +929,11 @@ class FDT_OT_applebite_add_adjacent_box(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     direction: StringProperty(name="Direction", default="+X", options={"SKIP_SAVE"})
-    auto_next_zone: BoolProperty(name="Auto Next Zone", default=True, options={"SKIP_SAVE"})
 
     def execute(self, context):
         ok, msg, _cutter = apple_bite.add_adjacent_box_cutter(
             context,
             direction=self.direction,
-            auto_next_zone=self.auto_next_zone,
         )
         if ok:
             _ensure_wire_overlay()
@@ -985,12 +988,8 @@ class FDT_OT_applebite_add_mesh(bpy.types.Operator):
     bl_description = "Convert currently selected custom mesh object(s) into Apple Bite cutters"
     bl_options = {"REGISTER", "UNDO"}
 
-    zone: StringProperty(name="Zone", default="", options={"SKIP_SAVE"})
-
     def execute(self, context):
-        settings = getattr(context.scene, "fdt_settings", None)
-        zone = self.zone or (settings.active_zone if settings else "A")
-        ok, msg, _cutters = apple_bite.add_custom_mesh_cutters(context, list(context.selected_objects), zone=zone)
+        ok, msg, _cutters = apple_bite.add_custom_mesh_cutters(context, list(context.selected_objects))
         if ok:
             _ensure_wire_overlay()
         _set_status(context, msg)
@@ -1004,12 +1003,10 @@ class FDT_OT_applebite_draw_cutter(bpy.types.Operator):
     bl_description = "Draw a polygon or freehand shape on a standalone PySide6 overlay and extrude it into a cutter"
     bl_options = {"REGISTER"}
 
-    zone: StringProperty(name="Zone", default="", options={"SKIP_SAVE"})
-
     def execute(self, context):
         from ..ui import draw_overlay
 
-        ok, msg = draw_overlay.open_draw_cutter_overlay(context, zone=self.zone or None)
+        ok, msg = draw_overlay.open_draw_cutter_overlay(context)
         _set_status(context, msg)
         self.report({"INFO"} if ok else {"WARNING"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
@@ -1094,28 +1091,135 @@ class FDT_OT_applebite_apply_sculpt_cutter(bpy.types.Operator):
         return {"FINISHED"} if ok else {"CANCELLED"}
 
 
-class FDT_OT_applebite_set_zone(bpy.types.Operator):
-    bl_idname = "fdt.applebite_set_zone"
-    bl_label = "Set Zone"
-    bl_description = "Set active Zone ID (and update any selected cutters to this Zone)"
+class FDT_OT_applebite_pick_palette_color(bpy.types.Operator):
+    bl_idname = "fdt.applebite_pick_palette_color"
+    bl_label = "Pick Palette Color"
+    bl_description = "Set Active Painting Color and paint the target/selected cutter(s)"
     bl_options = {"REGISTER", "UNDO"}
 
-    zone: StringProperty(name="Zone", default="A")
+    color: FloatVectorProperty(
+        name="Color",
+        size=4,
+        min=0.0,
+        max=1.0,
+        subtype="COLOR_GAMMA",
+        default=DEFAULT_CUTTER_COLOR,
+    )
+    cutter_name: StringProperty(name="Cutter Name", default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
-        from ..props import set_active_zone_silent
-
-        zone = zone_registry.resolve_zone(self.zone, context.scene).key
-        settings = getattr(context.scene, "fdt_settings", None)
-        if settings is not None:
-            set_active_zone_silent(settings, zone)
-        selected = list(context.selected_objects)
-        edit_obj = getattr(context, "edit_object", None)
-        if edit_obj is not None and edit_obj not in selected:
-            selected.append(edit_obj)
-        updated = apple_bite.set_cutters_zone(context, selected, zone)
-        msg = f"โซนที่เลือก: {zone_registry.zone_token(zone, context.scene)}" + (f" (อัปเดตตัวตัด {updated} อัน)" if updated else "")
+        rgba = normalize_rgba(self.color)
+        targets: list[bpy.types.Object] = []
+        if self.cutter_name:
+            obj = bpy.data.objects.get(self.cutter_name)
+            if obj is not None:
+                targets = [obj]
+        else:
+            targets = apple_bite.get_selected_session_cutters(context)
+        updated = apple_bite.set_cutters_color(context, targets, rgba, update_brush=True)
+        msg = f"เลือกสีแล้ว (อัปเดตตัวตัด {updated} อัน)" if updated else "ตั้งสี Active Color สำหรับตัวตัดถัดไปแล้ว"
         _set_status(context, msg)
+        return {"FINISHED"}
+
+
+_LOADING_STYLE_POPUP = False
+
+
+def _on_style_popup_name_changed(self, context) -> None:
+    if _LOADING_STYLE_POPUP or not self.cutter_name:
+        return
+    obj = bpy.data.objects.get(self.cutter_name)
+    if obj is None:
+        return
+    desired = str(self.new_name or "").strip()
+    if desired and desired != obj.name:
+        ok, _msg, actual = apple_bite.rename_cutter(context, obj, desired)
+        if ok and actual:
+            self.cutter_name = actual
+
+
+def _on_style_popup_color_changed(self, context) -> None:
+    if _LOADING_STYLE_POPUP:
+        return
+    rgba = normalize_rgba(self.color)
+    targets: list[bpy.types.Object] = []
+    if self.cutter_name:
+        obj = bpy.data.objects.get(self.cutter_name)
+        if obj is not None:
+            targets = [obj]
+    else:
+        targets = apple_bite.get_selected_session_cutters(context)
+    apple_bite.set_cutters_color(context, targets, rgba, update_brush=True)
+
+
+class FDT_OT_cutter_name_color_popup(bpy.types.Operator):
+    """Shared popup for free-form Cutter Naming + Painting Color Picker & Quick Swatches."""
+
+    bl_idname = "fdt.cutter_name_color_popup"
+    bl_label = "Cutter Name & Color"
+    bl_description = "ตั้งชื่อตัวตัดอิสระและเลือกสีแบบ Painting (ใช้ชื่อตัวตัดเป็นชื่อชิ้นตอน Apply)"
+    bl_options = {"REGISTER"}
+
+    cutter_name: StringProperty(name="Cutter", default="", options={"SKIP_SAVE"})
+    new_name: StringProperty(
+        name="Name",
+        default="",
+        maxlen=63,
+        update=_on_style_popup_name_changed,
+    )
+    color: FloatVectorProperty(
+        name="Color",
+        size=4,
+        min=0.0,
+        max=1.0,
+        subtype="COLOR_GAMMA",
+        default=DEFAULT_CUTTER_COLOR,
+        update=_on_style_popup_color_changed,
+    )
+
+    def invoke(self, context, event):
+        global _LOADING_STYLE_POPUP
+        scene = getattr(context, "scene", None)
+        cutter = bpy.data.objects.get(self.cutter_name) if self.cutter_name else None
+        if cutter is None or not bool(cutter.get(apple_bite.CUTTER_PROP, False)):
+            cutter = apple_bite.get_active_session_cutter(context)
+        _LOADING_STYLE_POPUP = True
+        try:
+            if cutter is not None:
+                self.cutter_name = cutter.name
+                self.new_name = cutter.name
+                self.color = apple_bite.get_cutter_color(cutter)
+            else:
+                self.cutter_name = ""
+                self.new_name = ""
+                self.color = apple_bite.get_active_brush_color(scene)
+        finally:
+            _LOADING_STYLE_POPUP = False
+        return context.window_manager.invoke_popup(self, width=280)
+
+    def draw(self, context):
+        from ..ui import icons
+
+        layout = self.layout
+        if self.cutter_name:
+            layout.label(text="Cutter Name & Color", icon="COLOR")
+            layout.prop(self, "new_name", text="Name")
+        else:
+            layout.label(text="Active Brush Color (New Cutters)", icon="COLOR")
+        layout.prop(self, "color", text="Color")
+        layout.separator()
+        layout.label(text="Quick Palette")
+        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
+        for label, rgba in apple_bite.COLOR_PALETTE:
+            op = grid.operator(
+                "fdt.applebite_pick_palette_color",
+                text=label[:6],
+                **icons.get_color_dot_icon_kw(rgba),
+            )
+            op.color = rgba
+            op.cutter_name = self.cutter_name
+
+    def execute(self, context):
         return {"FINISHED"}
 
 
@@ -1132,24 +1236,6 @@ class FDT_OT_applebite_select_cutter(bpy.types.Operator):
         if ok:
             _set_status(context, f"เลือกตัวตัด '{self.cutter_name}' แล้ว — กด G/R/S เพื่อปรับตำแหน่ง")
         return {"FINISHED"} if ok else {"CANCELLED"}
-
-
-class FDT_OT_applebite_cycle_zone(bpy.types.Operator):
-    bl_idname = "fdt.applebite_cycle_zone"
-    bl_label = "Change Cutter Zone"
-    bl_description = "Cycle this cutter to the next Zone (A -> B -> C ...)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    cutter_name: StringProperty(name="Cutter Name", default="")
-
-    def execute(self, context):
-        result = apple_bite.cycle_cutter_zone(context, self.cutter_name)
-        if result:
-            new_key, new_name = result
-            label = zone_registry.zone_token(new_key, context.scene)
-            _set_status(context, f"เปลี่ยน '{new_name}' เป็นโซน {label} แล้ว")
-            return {"FINISHED"}
-        return {"CANCELLED"}
 
 
 class FDT_OT_applebite_toggle_mute(bpy.types.Operator):
@@ -1292,12 +1378,11 @@ class FDT_OT_applebite_interactive(bpy.types.Operator):
                 hit, loc, norm, _idx, hit_obj, _mat = context.scene.ray_cast(depsgraph, ray_origin, view_vec)
                 if hit:
                     settings = getattr(context.scene, "fdt_settings", None)
-                    zone = settings.active_zone if settings else "A"
                     if event.shift and hit_obj is not None:
-                        ok, msg, _ = apple_bite.add_custom_mesh_cutters(context, [hit_obj], zone=zone)
+                        ok, msg, _ = apple_bite.add_custom_mesh_cutters(context, [hit_obj])
                     else:
                         size = settings.cutter_size if settings else 2.0
-                        ok, msg, _ = apple_bite.add_box_cutter(context, location=loc, normal=norm, size=size, zone=zone)
+                        ok, msg, _ = apple_bite.add_box_cutter(context, location=loc, normal=norm, size=size)
                     _set_status(context, msg)
                     if context.area:
                         context.area.tag_redraw()
@@ -1367,9 +1452,9 @@ class FDT_OT_applebite_fill_cut_caps(bpy.types.Operator):
 
 _VIEW_MODE_LABELS = {
     "ALL": "All — ตึกหลัก + ชิ้นที่ตัด + กล่องตัด",
-    "PIECES": "Piece Only — เฉพาะชิ้นที่ตัดตาม Zone ของกล่องที่เลือก",
+    "PIECES": "Piece Only — เฉพาะชิ้นที่ตัดของกล่องตัดที่เลือก",
     "MAIN": "Hole Only — ตึกหลักที่มีรู + กล่องตัด",
-    "MAIN_WIRE": "Hole + Wire — ตึกหลัก solid + ชิ้นที่ตัดเป็น wireframe สีโซน",
+    "MAIN_WIRE": "Hole + Wire — ตึกหลัก solid + ชิ้นที่ตัดเป็น wireframe สีของตัวตัด",
 }
 
 
@@ -1384,9 +1469,9 @@ class FDT_OT_applebite_set_view_mode(bpy.types.Operator):
         description="Which geometry to show while editing cutters",
         items=[
             ("ALL", "All", "Main building + cut pieces + cutters"),
-            ("PIECES", "Piece Only", "Only the cut pieces of the selected cutter zone(s) + cutters"),
+            ("PIECES", "Piece Only", "Only the cut pieces of the selected cutter(s) + cutters"),
             ("MAIN", "Hole Only", "Only the main building with the hole + cutters"),
-            ("MAIN_WIRE", "Hole + Wire", "Main building solid + removed pieces as zone-colored wireframe"),
+            ("MAIN_WIRE", "Hole + Wire", "Main building solid + removed pieces as cutter-colored wireframe"),
         ],
         default="ALL",
     )
@@ -1424,9 +1509,9 @@ CLASSES = (
     FDT_OT_applebite_draw_cutter,
     FDT_OT_applebite_draw_sculpt_cutter,
     FDT_OT_applebite_apply_sculpt_cutter,
-    FDT_OT_applebite_set_zone,
+    FDT_OT_applebite_pick_palette_color,
+    FDT_OT_cutter_name_color_popup,
     FDT_OT_applebite_select_cutter,
-    FDT_OT_applebite_cycle_zone,
     FDT_OT_applebite_toggle_mute,
     FDT_OT_applebite_toggle_rough,
     FDT_OT_applebite_delete_cutter,

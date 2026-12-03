@@ -1645,9 +1645,9 @@ def _draw_edit_mode_cutter_overlay(
     line_shader.bind()
 
 
-def get_selected_cutter_zones() -> set[str]:
-    """Return uppercase Zone letters (e.g. {'B'}) for all currently selected/active cutter boxes."""
-    zones: set[str] = set()
+def get_selected_cutter_names() -> set[str]:
+    """Return object names for all currently selected/active Apple Bite cutter boxes."""
+    names: set[str] = set()
     ctx = bpy.context
     sel = list(getattr(ctx, "selected_objects", ()) or ())
     act = getattr(ctx, "active_object", None)
@@ -1655,10 +1655,79 @@ def get_selected_cutter_zones() -> set[str]:
         sel.append(act)
     for o in sel:
         if o is not None and bool(o.get("fdt_is_cutter", False)):
-            z = str(o.get("fdt_cutter_zone", "A") or "A").strip() or "A"
-            if z:
-                zones.add(z)
-    return zones
+            if o.name:
+                names.add(o.name)
+    return names
+
+
+def rename_cutter_state(old_name: str, new_name: str) -> None:
+    """Update GPU preview bucket/metadata keys in-place when a cutter is renamed (0ms, no rebuild)."""
+    if not old_name or not new_name or old_name == new_name:
+        return
+    for state in _GPU_STATE.values():
+        meta_map = state.get("piece_meta_by_id")
+        if meta_map:
+            for cid, (col, cname) in list(meta_map.items()):
+                if cname == old_name:
+                    meta_map[cid] = (col, new_name)
+        raw_map = state.get("piece_raw_by_id")
+        if raw_map:
+            for cid, (subs, col, cname) in list(raw_map.items()):
+                if cname == old_name:
+                    raw_map[cid] = (subs, col, new_name)
+        bucket_of = state.get("piece_bucket_of")
+        if bucket_of:
+            for cid, (cname, bidx) in list(bucket_of.items()):
+                if cname == old_name:
+                    bucket_of[cid] = (new_name, bidx)
+        for dict_key in ("bucket_members", "piece_buckets", "piece_wire_buckets"):
+            d = state.get(dict_key)
+            if d:
+                for (cname, bidx), val in list(d.items()):
+                    if cname == old_name:
+                        d[(new_name, bidx)] = d.pop((cname, bidx))
+        dirty_w = state.get("piece_wire_dirty")
+        if dirty_w:
+            for bk in list(dirty_w):
+                if bk[0] == old_name:
+                    dirty_w.discard(bk)
+                    dirty_w.add((new_name, bk[1]))
+        owned = state.get("piece_owned_chunks")
+        if owned and old_name in owned:
+            owned[new_name] = owned.pop(old_name)
+    mark_cutter_wireframes_dirty()
+    _tag_all_view3d_redraw()
+
+
+def update_cutter_colors(cutter_names: set[str], rgba: tuple[float, float, float, float]) -> None:
+    """Update GPU preview piece/grid/wire colors in-place for painted cutters (0ms, no Rust recompute)."""
+    if not cutter_names:
+        return
+    col = (float(rgba[0]), float(rgba[1]), float(rgba[2]), 1.0)
+    for state in _GPU_STATE.values():
+        meta_map = state.get("piece_meta_by_id")
+        if meta_map:
+            for cid, (_old_col, cname) in list(meta_map.items()):
+                if cname in cutter_names:
+                    meta_map[cid] = (col, cname)
+        raw_map = state.get("piece_raw_by_id")
+        if raw_map:
+            for cid, (subs, _old_col, cname) in list(raw_map.items()):
+                if cname in cutter_names:
+                    raw_map[cid] = (subs, col, cname)
+        buckets = state.get("piece_buckets")
+        if buckets:
+            for bk, (_old_col, batches) in list(buckets.items()):
+                if bk[0] in cutter_names:
+                    buckets[bk] = (col, batches)
+        owned = state.get("piece_owned_chunks")
+        if owned:
+            for cname, (_old_col, batches) in list(owned.items()):
+                if cname in cutter_names:
+                    owned[cname] = (col, batches)
+    mark_cutter_wireframes_dirty()
+    gpu_imposter.invalidate_gbuffer()
+    _tag_all_view3d_redraw()
 
 
 def mark_cutter_wireframes_dirty() -> None:
@@ -1706,7 +1775,7 @@ def _draw_session_cutters_xray() -> None:
     sel_list = list(getattr(bpy.context, "selected_objects", ()) or ())
     if active_obj is not None and active_obj not in sel_list:
         sel_list.append(active_obj)
-    sel_zones = get_selected_cutter_zones() if _DISPLAY_MODE == "PIECES" else set()
+    sel_cutters = get_selected_cutter_names() if _DISPLAY_MODE == "PIECES" else set()
 
     # Collect selected / Edit-mode cutters directly from selection (typically 0-1 objects, O(1)!)
     edit_objs: list[bpy.types.Object] = []
@@ -1733,7 +1802,7 @@ def _draw_session_cutters_xray() -> None:
         len(col.objects),
         _obj_ptr(active_obj),
         tuple(sel_ids),
-        frozenset(sel_zones),
+        frozenset(sel_cutters),
         use_xray,
         use_color_shader,
     )
@@ -1757,8 +1826,7 @@ def _draw_session_cutters_xray() -> None:
             mat = np.asarray(obj.matrix_world, dtype=np.float32)
             w_pts = (local_pts @ mat[:3, :3].T) + mat[:3, 3]
             n_v = w_pts.shape[0]
-            c_zone = str(obj.get("fdt_cutter_zone", "A") or "A").strip() or "A"
-            is_dimmed = bool(sel_zones) and (c_zone not in sel_zones)
+            is_dimmed = bool(sel_cutters) and (obj.name not in sel_cutters)
             oc = obj.color
             r, g, b = float(oc[0]), float(oc[1]), float(oc[2])
             a_front = 0.22 if is_dimmed else 0.78
@@ -2026,7 +2094,7 @@ def _draw_callback() -> None:
         if not imposter_drawn:
             draw_rem = _DISPLAY_MODE != "PIECES"
             draw_pieces = _DISPLAY_MODE not in ("MAIN", "MAIN_WIRE")
-            sel_zones = get_selected_cutter_zones() if _DISPLAY_MODE == "PIECES" else set()
+            sel_cutters = get_selected_cutter_names() if _DISPLAY_MODE == "PIECES" else set()
 
             for state in _GPU_STATE.values():
                 mat_infos = state["materials"]
@@ -2044,13 +2112,13 @@ def _draw_callback() -> None:
                     )
 
                 if draw_pieces:
-                    for (p_zone, _bidx), (z_col, p_subs) in state["piece_buckets"].items():
+                    for (p_cname, _bidx), (c_col, p_subs) in state["piece_buckets"].items():
                         if not p_subs:
                             continue
-                        if sel_zones and p_zone not in sel_zones:
+                        if sel_cutters and p_cname not in sel_cutters:
                             continue
                         if _SHOW_GRID:
-                            zt = (z_col[0], z_col[1], z_col[2], 0.22)
+                            zt = (c_col[0], c_col[1], c_col[2], 0.22)
                             gs = 0.65
                         else:
                             zt = (0.0, 0.0, 0.0, 0.0)
@@ -2066,13 +2134,13 @@ def _draw_callback() -> None:
                             grid_strength=gs,
                         )
 
-                    for p_zone, (z_col, owned_subs) in state.get("piece_owned_chunks", {}).items():
+                    for p_cname, (c_col, owned_subs) in state.get("piece_owned_chunks", {}).items():
                         if not owned_subs:
                             continue
-                        if sel_zones and p_zone not in sel_zones:
+                        if sel_cutters and p_cname not in sel_cutters:
                             continue
                         if _SHOW_GRID:
-                            zt = (z_col[0], z_col[1], z_col[2], 0.22)
+                            zt = (c_col[0], c_col[1], c_col[2], 0.22)
                             gs = 0.65
                         else:
                             zt = (0.0, 0.0, 0.0, 0.0)

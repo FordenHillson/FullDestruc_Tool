@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import bpy
 
-from ..core import apple_bite, rust_bridge, zone_registry
-from ..core.session import load_session_readonly
+from ..core import apple_bite, rust_bridge
+from ..core.session import load_session_readonly, normalize_rgba
 from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
@@ -127,44 +127,32 @@ class FDT_PT_popover_settings(bpy.types.Panel):
         row.operator("fdt.open_debug_window", text="Debug", icon="SYSTEM")
 
 
-class FDT_PT_popover_zones(bpy.types.Panel):
-    """Quick A-H Zone Grid + clearly labeled Zone Registry management."""
+class FDT_PT_popover_palette(bpy.types.Panel):
+    """Painting Color Picker + 8 Quick Color Swatches for active/new cutters."""
 
-    bl_label = "Zones"
-    bl_idname = "FDT_PT_popover_zones"
+    bl_label = "Color Palette"
+    bl_idname = "FDT_PT_popover_palette"
     bl_space_type = "VIEW_3D"
     bl_region_type = "HEADER"
-    bl_ui_units_x = 13
+    bl_ui_units_x = 12
 
     def draw(self, context):
         layout = self.layout
-        scene = context.scene
-        settings = scene.fdt_settings
+        settings = context.scene.fdt_settings
 
-        layout.label(text="Quick Zones", **icons.icon_kw("zones_grid", "COLOR"))
-        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
-        for zdef in zone_registry.load_zones(scene)[:8]:
-            op = grid.operator(
-                "fdt.applebite_set_zone",
-                text=zdef.token[:8],
-                depress=(settings.active_zone == zdef.key),
-            )
-            op.zone = zdef.key
+        layout.label(text="Painting Color", **icons.icon_kw("zones_grid", "COLOR"))
+        layout.prop(settings, "selected_cutter_color", text="")
 
         layout.separator()
-        layout.label(text="Manage Zone Registry")
-        row = layout.row(align=True)
-        op_new = row.operator("fdt.zone_manage", text="New", **icons.icon_kw("plus_add", "ADD"))
-        op_new.action = "NEW"
-        op_new.zone_key = settings.active_zone
-
-        op_edit = row.operator("fdt.zone_manage", text="Edit", **icons.icon_kw("rename_pen", "GREASEPENCIL"))
-        op_edit.action = "RENAME"
-        op_edit.zone_key = settings.active_zone
-
-        op_del = row.operator("fdt.zone_manage", text="Delete", **icons.icon_kw("trash_red", "TRASH"))
-        op_del.action = "DELETE"
-        op_del.zone_key = settings.active_zone
+        layout.label(text="Quick Swatches")
+        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
+        for label, rgba in apple_bite.COLOR_PALETTE:
+            op = grid.operator(
+                "fdt.applebite_pick_palette_color",
+                text=label[:6],
+                **icons.get_color_dot_icon_kw(rgba),
+            )
+            op.color = rgba
 
 
 class FDT_PT_popover_rough(bpy.types.Panel):
@@ -209,7 +197,7 @@ class FDT_PT_popover_output(bpy.types.Panel):
         layout.label(text="Apply Output")
         row_keep = layout.row(align=True)
         row_keep.prop(settings, "apply_keep_result", text="Main Mesh", toggle=True)
-        row_keep.prop(settings, "apply_keep_pieces", text="Zone Pieces", toggle=True)
+        row_keep.prop(settings, "apply_keep_pieces", text="Cut Pieces", toggle=True)
 
         layout.prop(settings, "apply_auto_fill_caps", text="Auto-Fill Cut Gaps", **icons.icon_kw("fill_cap", "FACESEL"))
         layout.prop(settings, "apply_line_backfaces", text="Close See-Through Backfaces", icon="MOD_SOLIDIFY")
@@ -217,7 +205,6 @@ class FDT_PT_popover_output(bpy.types.Panel):
         layout.separator()
         tools_row = layout.row(align=True)
         tools_row.operator("fdt.applebite_fill_cut_caps", text="Fill Cap", **icons.icon_kw("fill_cap", "FACESEL"))
-        tools_row.operator("fdt.rename_popup", text="Rename Obj", **icons.icon_kw("rename_pen", "GREASEPENCIL"))
 
 
 # ---------------------------------------------------------------------------
@@ -244,15 +231,19 @@ class FDT_UL_cutter_layers(bpy.types.UIList):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
             row = layout.row(align=True)
 
-            z_col = row.row(align=True)
-            z_col.ui_units_x = 2.6
-            z_label = zone_registry.zone_token(item.zone, context.scene)
-            op_z = z_col.operator("fdt.applebite_cycle_zone", text=f"[{z_label[:10]}]")
-            op_z.cutter_name = item.name
+            c_col = row.row(align=True)
+            c_col.ui_units_x = 1.25
+            op_c = c_col.operator(
+                "fdt.cutter_name_color_popup",
+                text="",
+                emboss=False,
+                **icons.get_color_dot_icon_kw(item.color),
+            )
+            op_c.cutter_name = item.name
 
             lbl_col = row.row(align=True)
             lbl_col.active = not bool(item.muted)
-            lbl_col.label(text=item.name)
+            lbl_col.prop(item, "name", text="", emboss=False)
 
             act = row.row(align=True)
             op_rough = act.operator(
@@ -578,11 +569,6 @@ class FDT_PT_main_panel(bpy.types.Panel):
                     text=fill_lbl,
                     **icons.icon_kw("fill_cap", "FACESEL"),
                 )
-                tools.operator(
-                    "fdt.rename_popup",
-                    text="Rename",
-                    **icons.icon_kw("rename_pen", "GREASEPENCIL"),
-                )
 
     def _draw_step2_and_step3_active(
         self,
@@ -597,14 +583,20 @@ class FDT_PT_main_panel(bpy.types.Panel):
         total_c = len(valid_all)
         active_c = len(valid_active)
 
-        # 1. Clean 1-Row Zone Strip: [● Color Dot] [Zone Dropdown] [⊞ Zones Popover]
-        z_row = layout.row(align=True)
-        z_dot = z_row.row(align=True)
-        z_dot.ui_units_x = 1.1
-        z_dot.label(text="", **icons.get_zone_dot_icon_kw(settings.active_zone, context.scene))
-        z_row.prop(settings, "active_zone", text="")
-        z_row.popover(
-            panel=FDT_PT_popover_zones.bl_idname,
+        # 1. Clean 1-Row Name & Painting Color Strip: [Color Picker] [Selected Cutter Name] [Palette Popover]
+        active_cutter = apple_bite.get_active_session_cutter(context, session)
+        c_row = layout.row(align=True)
+        c_sw = c_row.row(align=True)
+        c_sw.ui_units_x = 1.6
+        c_sw.prop(settings, "selected_cutter_color", text="")
+        if active_cutter is not None:
+            c_row.prop(settings, "selected_cutter_name", text="")
+        else:
+            name_hint = c_row.row(align=True)
+            name_hint.enabled = False
+            name_hint.label(text="Brush Color", icon="BRUSH_DATA")
+        c_row.popover(
+            panel=FDT_PT_popover_palette.bl_idname,
             text="",
             **icons.icon_kw("zones_grid", "COLOR"),
         )
@@ -688,8 +680,14 @@ class FDT_PT_main_panel(bpy.types.Panel):
         if show_layers:
             items = getattr(settings, "cutter_layer_items", None)
             if items is not None:
-                cur_sig = [(it.name, it.zone, bool(it.muted), bool(it.rough)) for it in items]
-                want_sig = [(c.name, c.zone, bool(c.muted), bool(c.rough)) for c in session.cutters]
+                cur_sig = [
+                    (it.name, it.cid, tuple(round(float(x), 3) for x in it.color), bool(it.muted), bool(it.rough))
+                    for it in items
+                ]
+                want_sig = [
+                    (c.name, c.cid, tuple(round(float(x), 3) for x in normalize_rgba(c.color)), bool(c.muted), bool(c.rough))
+                    for c in session.cutters
+                ]
                 if cur_sig != want_sig:
                     _schedule_cutter_list_sync()
 
@@ -749,12 +747,9 @@ class FDT_PT_main_panel(bpy.types.Panel):
             layout.label(text="All cutters muted — unmute to apply", icon="INFO")
         else:
             summary = apple_bite.get_apply_preview_summary(context.scene)
-            zone_str = ", ".join(
-                f"{zone_registry.zone_token(z, context.scene)}({n})"
-                for z, n in sorted(summary["zone_counts"].items())
-            ) or "None"
+            piece_word = "Piece" if summary["piece_count"] == 1 else "Pieces"
             layout.label(
-                text=f"Main {summary['main_count']} · {zone_str}",
+                text=f"Main {summary['main_count']} · {summary['piece_count']} {piece_word}",
                 icon="OUTLINER_COLLECTION",
             )
 
@@ -778,7 +773,7 @@ class FDT_PT_main_panel(bpy.types.Panel):
 
 CLASSES = (
     FDT_PT_popover_settings,
-    FDT_PT_popover_zones,
+    FDT_PT_popover_palette,
     FDT_PT_popover_rough,
     FDT_PT_popover_output,
     FDT_OT_set_active_tool,
