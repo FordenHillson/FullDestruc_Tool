@@ -144,8 +144,17 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
     s_row.prop(dmg, "seed", text="Seed")
     s_row.operator("fdt.damage_randomize_seed", text="", icon="FILE_REFRESH")
 
-    # 3. Targeting Mode & Click-to-Stamp
+    # 3. Targeting Mode, Concrete Target Material & Click-to-Stamp
     tgt_box = tuning_col.box()
+    tgt_mat_row = tgt_box.row(align=True)
+    tgt_mat_row.prop(dmg, "target_material", text="Target Mat")
+    t_pick = tgt_mat_row.operator(
+        "fdt.pick_surface_material",
+        text="",
+        **icons.icon_kw("eyedropper", "EYEDROPPER"),
+    )
+    t_pick.target = "DAMAGE_TARGET"
+
     tgt_box.prop(dmg, "target_mode", text="Target")
     if dmg.target_mode == "AUTO_SHARP":
         tgt_box.prop(dmg, "sharp_angle_deg", text="Sharp Angle")
@@ -190,7 +199,7 @@ def draw_damage(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         col.prop(dmg, "corner_chance", slider=True)
 
     spall_box = tuning_col.box()
-    if _section_header(spall_box, dmg, "ui_show_spall", "enable_spalling", "Surface Spalling"):
+    if _section_header(spall_box, dmg, "ui_show_spall", "enable_spalling", "Surface Peel"):
         col = spall_box.column(align=True)
         col.enabled = dmg.enable_spalling
         col.prop(dmg, "spall_density", slider=True)

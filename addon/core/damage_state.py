@@ -42,7 +42,7 @@ BACKUP_PREFIX = "_FDT_DmgOrig_"
 STAMP_TYPES = ("CRATER", "CHIP", "CRACK")
 DETAIL_LEVELS = ("LOW", "MEDIUM", "HIGH")
 TARGET_MODES = ("AUTO_SHARP", "TAGGED_ONLY", "STAMPS_ONLY")
-SOLVER_TYPES = ("RUST", "MANIFOLD", "EXACT", "FLOAT")
+SOLVER_TYPES = ("DIRECT", "RUST", "MANIFOLD", "EXACT", "FLOAT")
 
 # Metres / normalized factors for internal core evaluation
 CONCRETE_PRESETS: dict[str, dict] = {
@@ -146,7 +146,8 @@ def default_params() -> dict:
         "texture_size": 1024.0,
         "apply_weighted_normal": True,
         "keep_original_backup": False,
-        "solver": "RUST",
+        "solver": "DIRECT",
+        "target_material": "",
         "inner_material": "",
     }
     return base
@@ -179,7 +180,7 @@ _FLOAT_KEYS = {
     "texel_per_meter",
     "texture_size",
 }
-_STR_KEYS = {"preset", "detail_level", "target_mode", "solver", "inner_material"}
+_STR_KEYS = {"preset", "detail_level", "target_mode", "solver", "target_material", "inner_material"}
 
 
 def normalize_params(raw) -> dict:
@@ -210,7 +211,7 @@ def normalize_params(raw) -> dict:
     if out["target_mode"] not in TARGET_MODES:
         out["target_mode"] = "AUTO_SHARP"
     if out["solver"] not in SOLVER_TYPES:
-        out["solver"] = "RUST"
+        out["solver"] = "DIRECT"
 
     out["sharp_angle_deg"] = max(5.0, min(160.0, out["sharp_angle_deg"]))
     out["edge_depth"] = max(0.002, min(0.5, out["edge_depth"]))

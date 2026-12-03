@@ -231,7 +231,7 @@ def _decimate_damaged_interior(
     dm.ratio = float(ratio)
     dm.vertex_group = vg.name
     dm.vertex_group_factor = 1.0
-    dm.use_collapse_triangulate = True
+    dm.use_collapse_triangulate = False
 
     try:
         depsgraph = context.evaluated_depsgraph_get()

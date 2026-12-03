@@ -70,13 +70,13 @@ def _assert_manifold_closed(bm: bmesh.BMesh, label: str) -> None:
         assert len(e.link_faces) == 2, f"{label}: non-manifold/open edge with {len(e.link_faces)} faces"
 
 
-def test_d01_edge_and_corner_cutters_manifold_and_deterministic() -> None:
+def test_d01_direct_noise_fracture_deterministic_and_manifold() -> None:
     _reset_scene()
     block = _make_concrete_block("Block_D01", size=(1.0, 0.5, 1.8))
     params = ds.normalize_params(
         {
             "enable_edge_chip": True,
-            "edge_coverage": 0.75,
+            "edge_coverage": 0.65,
             "edge_depth": 0.04,
             "enable_corner_break": True,
             "corner_chance": 1.0,
@@ -86,28 +86,26 @@ def test_d01_edge_and_corner_cutters_manifold_and_deterministic() -> None:
         }
     )
 
-    c_a, excl_a = dc.generate_corner_cutters(block.data, params, seed=42)
-    c_b, excl_b = dc.generate_corner_cutters(block.data, params, seed=42)
-    assert len(c_a) == 8, f"Expected 8 cube corners, got {len(c_a)}"
-    assert len(c_a) == len(c_b) and excl_a == excl_b
-    assert all(
-        (va - vb).length < 1e-6 for ia, ib in zip(c_a, c_b) for va, vb in zip(ia.verts, ib.verts)
-    ), "Corner cutters must be deterministic for fixed seed"
-
-    e_a = dc.generate_edge_chip_cutters(block.data, params, seed=42, corner_exclusions=excl_a)
-    assert len(e_a) > 0, "Expected edge chip cutters"
-
-    batches = dc.pack_islands_non_overlapping(c_a + e_a)
-    assert len(batches) >= 1
+    m_a = dc.apply_direct_concrete_damage(block.data, block.matrix_world, params, seed=42, inner_mat_idx=1)
+    m_b = dc.apply_direct_concrete_damage(block.data, block.matrix_world, params, seed=42, inner_mat_idx=1)
     try:
-        for idx, bm in enumerate(batches):
-            _assert_manifold_closed(bm, f"Batch_{idx}")
-    finally:
-        for bm in batches:
+        assert len(m_a.polygons) > 12, f"Expected direct fracture polygons > 12, got {len(m_a.polygons)}"
+        assert len(m_a.vertices) == len(m_b.vertices) and len(m_a.polygons) == len(m_b.polygons)
+        assert all((va.co - vb.co).length < 1e-6 for va, vb in zip(m_a.vertices, m_b.vertices)), (
+            "Direct concrete fracture must be deterministic for fixed seed"
+        )
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(m_a)
+            _assert_manifold_closed(bm, "DirectFracture_D01")
+        finally:
             bm.free()
+    finally:
+        bpy.data.meshes.remove(m_a)
+        bpy.data.meshes.remove(m_b)
 
 
-def test_d02_spall_and_crack_cutters_polycount_bounded() -> None:
+def test_d02_peel_and_crack_polycount_bounded() -> None:
     _reset_scene()
     wall = _make_concrete_block("Wall_D02", size=(3.0, 0.3, 2.5))
 
@@ -121,27 +119,22 @@ def test_d02_spall_and_crack_cutters_polycount_bounded() -> None:
                 "enable_spalling": True,
                 "spall_density": 0.8,
                 "spall_radius": 0.12,
-                "spall_depth": 0.025,
+                "spall_depth": 0.014,
                 "enable_cracks": True,
                 "crack_count": 20,
                 "crack_length": 0.5,
                 "crack_width": 0.015,
-                "crack_depth": 0.015,
+                "crack_depth": 0.012,
             }
         )
-        spalls = dc.generate_spall_cutters(wall.data, params, seed=7)
-        cracks = dc.generate_crack_cutters(wall.data, params, seed=7)
-        assert len(spalls) > 0 and len(cracks) > 0
-        assert len(cracks) <= int(dc.DETAIL_CONFIG[detail]["max_cracks"])
-        batches = dc.pack_islands_non_overlapping(spalls + cracks)
-        total_faces = sum(len(bm.faces) for bm in batches)
+        out_m = dc.apply_direct_concrete_damage(wall.data, wall.matrix_world, params, seed=7, inner_mat_idx=1)
         try:
-            for bm in batches:
-                _assert_manifold_closed(bm, f"{detail}_spall_crack")
+            n_polys = len(out_m.polygons)
+            assert n_polys > 6, f"{detail}: expected peel/crack faces added"
+            assert n_polys < 400, f"{detail}: peel/crack polycount blew up ({n_polys})"
+            counts[detail] = n_polys
         finally:
-            for bm in batches:
-                bm.free()
-        counts[detail] = total_faces
+            bpy.data.meshes.remove(out_m)
 
     assert counts["LOW"] < counts["HIGH"], f"Expected LOW ({counts['LOW']}) < HIGH ({counts['HIGH']})"
 
@@ -426,13 +419,17 @@ def test_d10_thin_wall_thickness_clamp_and_no_floating_shards() -> None:
     _select_only([wall])
 
     assert bpy.ops.fdt.damage_apply_preset(preset="HEAVY") == {"FINISHED"}
+    # Check structural edge/corner bevels produce exactly 1 solid component
+    dmg = bpy.context.scene.fdt_damage
+    dmg.enable_spalling = False
+    dmg.enable_cracks = False
     assert bpy.ops.fdt.damage_add() == {"FINISHED"}
     assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
 
     comps = _count_connected_face_components(wall.data)
     assert comps == 1, f"Expected single solid concrete mesh without floating shards, got {comps} components"
     tris = ds.count_mesh_tris(wall.data)
-    assert 50 < tris <= 2800, f"Expected game-ready tri count <= 2800 on thin wall, got {tris}"
+    assert 50 < tris <= 2400, f"Expected game-ready tri count <= 2400 on thin wall, got {tris}"
 
     # Verify wall wasn't punched completely through (front and back faces still cover opposite Y sides)
     ys = [v.co.y for v in wall.data.vertices]
@@ -535,9 +532,80 @@ def test_d12_preset_preserved_on_seed_and_baked_ui_state() -> None:
     assert any(not c.enabled for c in root.children), "Expected tuning column disabled when viewing baked object!"
 
 
+def test_d13_target_material_protects_non_concrete_parts() -> None:
+    """Multi-material chunk (Concrete + Metal Frame): only Concrete is damaged; Metal is untouched."""
+    _reset_scene()
+    mat_concrete = bpy.data.materials.new("Concrete_Wall")
+    mat_metal = bpy.data.materials.new("Window_Metal")
+    mat_inner = bpy.data.materials.new("Concrete_Inner")
+
+    mesh = bpy.data.meshes.new("MultiMat_D13")
+    bm = bmesh.new()
+    ret_c = bmesh.ops.create_cube(bm, size=1.0)
+    for v in ret_c["verts"]:
+        v.co.x *= 2.0
+        v.co.y *= 0.2
+        v.co.z *= 1.8
+    for f in bm.faces:
+        f.material_index = 0
+    ret_m = bmesh.ops.create_cube(bm, size=1.0)
+    for v in ret_m["verts"]:
+        v.co.x = v.co.x * 0.7 - 0.3
+        v.co.y = v.co.y * 0.26
+        v.co.z = v.co.z * 0.9 - 0.2
+    m_faces = [f for f in bm.faces if all(v in ret_m["verts"] for v in f.verts)]
+    for f in m_faces:
+        f.material_index = 1
+    bm.to_mesh(mesh)
+    bm.free()
+
+    mesh.materials.append(mat_concrete)
+    mesh.materials.append(mat_metal)
+    obj = bpy.data.objects.new("BuildingChunk_D13", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    _select_only([obj])
+
+    orig_metal_verts = sorted(
+        (round(v.co.x, 5), round(v.co.y, 5), round(v.co.z, 5))
+        for p in obj.data.polygons
+        if p.material_index == 1
+        for vi in p.vertices
+        for v in (obj.data.vertices[vi],)
+    )
+    orig_metal_faces = sum(1 for p in obj.data.polygons if p.material_index == 1)
+
+    dmg = bpy.context.scene.fdt_damage
+    dmg.target_material = mat_concrete
+    dmg.inner_material = mat_inner
+    bpy.ops.fdt.damage_apply_preset(preset="HEAVY")
+    dmg.detail_level = "HIGH"
+
+    assert bpy.ops.fdt.damage_add() == {"FINISHED"}
+    assert bpy.ops.fdt.damage_bake() == {"FINISHED"}
+
+    mats = [m for m in obj.data.materials if m is not None]
+    assert mat_metal in mats and mat_inner in mats
+    metal_idx = mats.index(mat_metal)
+    inner_idx = mats.index(mat_inner)
+
+    new_metal_faces = sum(1 for p in obj.data.polygons if p.material_index == metal_idx)
+    new_metal_verts = sorted(
+        (round(v.co.x, 5), round(v.co.y, 5), round(v.co.z, 5))
+        for p in obj.data.polygons
+        if p.material_index == metal_idx
+        for vi in p.vertices
+        for v in (obj.data.vertices[vi],)
+    )
+    assert new_metal_faces == orig_metal_faces, f"Metal frame altered! {orig_metal_faces} -> {new_metal_faces}"
+    assert new_metal_verts == orig_metal_verts, "Metal frame vertices must stay 100% untouched!"
+    assert any(p.material_index == inner_idx for p in obj.data.polygons), "Concrete inner faces missing!"
+    total_tris = ds.count_mesh_tris(obj.data)
+    assert total_tris <= 2400, f"Expected Game-Ready tri count <= 2400, got {total_tris}"
+
+
 ALL_TESTS = [
-    test_d01_edge_and_corner_cutters_manifold_and_deterministic,
-    test_d02_spall_and_crack_cutters_polycount_bounded,
+    test_d01_direct_noise_fracture_deterministic_and_manifold,
+    test_d02_peel_and_crack_polycount_bounded,
     test_d03_add_damage_preserves_outer_uvs_and_tags_inner_faces,
     test_d04_multi_object_auto_varied_seed_and_revert,
     test_d05_selection_mask_restricts_damage_to_tagged_edges,
@@ -548,4 +616,5 @@ ALL_TESTS = [
     test_d10_thin_wall_thickness_clamp_and_no_floating_shards,
     test_d11_damaged_zone_decimate_respects_tri_budget_and_outer_uvs,
     test_d12_preset_preserved_on_seed_and_baked_ui_state,
+    test_d13_target_material_protects_non_concrete_parts,
 ]

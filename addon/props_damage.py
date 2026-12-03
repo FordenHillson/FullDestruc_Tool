@@ -99,6 +99,7 @@ def settings_to_params(settings) -> dict:
     if settings is None:
         return ds.default_params()
     mat = getattr(settings, "inner_material", None)
+    tgt_mat = getattr(settings, "target_material", None)
     raw = {
         "preset": str(getattr(settings, "preset", "MEDIUM") or "MEDIUM"),
         "detail_level": str(getattr(settings, "detail_level", "MEDIUM") or "MEDIUM"),
@@ -128,7 +129,8 @@ def settings_to_params(settings) -> dict:
         "texture_size": float(getattr(settings, "texture_size", 1024.0)),
         "apply_weighted_normal": bool(getattr(settings, "apply_weighted_normal", True)),
         "keep_original_backup": bool(getattr(settings, "keep_original_backup", False)),
-        "solver": str(getattr(settings, "solver", "RUST") or "RUST"),
+        "solver": str(getattr(settings, "solver", "DIRECT") or "DIRECT"),
+        "target_material": tgt_mat.name if tgt_mat is not None else "",
         "inner_material": mat.name if mat is not None else "",
     }
     return ds.normalize_params(raw)
@@ -329,9 +331,9 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         name="Stamp Type",
         description="Shape placed by Click-to-Stamp",
         items=[
-            ("CRATER", "Crater", "Shallow ragged surface spalling crater"),
-            ("CHIP", "Chip", "Directional edge/corner concrete chip bite"),
-            ("CRACK", "Crack", "Local jagged V-profile crack groove"),
+            ("CRATER", "Peel / Spall", "Irregular Voronoi-contoured concrete surface peel patch"),
+            ("CHIP", "Edge Chip", "Boost noise fracture along nearby edges & corners"),
+            ("CRACK", "Crack", "Tapered jagged concrete crack strip"),
         ],
         default="CRATER",
     )
@@ -350,7 +352,13 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         max=400.0,
     )
 
-    # --- Inner Material & Game-Ready Output ---
+    # --- Target & Inner Concrete Materials + Game-Ready Output ---
+    target_material: PointerProperty(
+        name="Target Concrete",
+        description="Restrict damage ONLY to faces using this concrete material (leave empty to affect all materials)",
+        type=bpy.types.Material,
+        update=_on_damage_meta_changed,
+    )
     inner_material: PointerProperty(
         name="Inner Concrete",
         description="Material assigned to damaged inner concrete faces (falls back to Apple Bite Cut Material if unset)",
@@ -399,15 +407,16 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
         default=False,
     )
     solver: EnumProperty(
-        name="Boolean Engine",
-        description="Boolean solver used for localized concrete chipping",
+        name="Fracture Engine",
+        description="Direct Noise Fracture engine (legacy boolean identifiers preserved for scene compatibility)",
         items=[
-            ("RUST", "Rust Engine", "Fast FullDestruc Rust Boolean (preserves outer UVs & split normals)"),
-            ("MANIFOLD", "Blender Manifold", "Blender Manifold Boolean solver"),
-            ("EXACT", "Blender Exact", "Blender Exact Boolean solver"),
-            ("FLOAT", "Blender Float", "Blender Float (Fast) Boolean solver"),
+            ("DIRECT", "Direct Noise", "Fast BMesh Direct Noise Edge/Corner Fracture + Voronoi Surface Peel (Zero Booleans)"),
+            ("RUST", "Direct Noise (Compat)", "Mapped to Direct Noise Fracture"),
+            ("MANIFOLD", "Direct Noise (Manifold)", "Mapped to Direct Noise Fracture"),
+            ("EXACT", "Direct Noise (Exact)", "Mapped to Direct Noise Fracture"),
+            ("FLOAT", "Direct Noise (Float)", "Mapped to Direct Noise Fracture"),
         ],
-        default="RUST",
+        default="DIRECT",
         update=_on_damage_meta_changed,
     )
 

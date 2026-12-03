@@ -1,15 +1,8 @@
-"""Boolean evaluation engine for the Concrete Damage Tool.
+"""Evaluation engine for the Concrete Damage Tool (v2.0 Direct Noise Fracture).
 
-Evaluates localized concrete cutters (procedural batches + interactive user stamps)
-against the protected original backup mesh (`orig_obj`) and writes the live or
-finalizable result into `target_obj`.
-
-Primary path: FullDestruc Rust Boolean Engine (`rust_bridge.evaluate_target_with_cutters`),
-which preserves original outer UVs, outer materials, and outer split normals while
-stamping `fdt_orig = 1.0` on untouched faces and `0.0` + world-space `UVMap0` on
-damaged faces.
-Fallback path: Blender `MANIFOLD` / `EXACT` / `FLOAT` Boolean modifiers + `FDT_GN_MarkOrig`
-and `FDT_GN_CutFaceUV`.
+Evaluates direct noise-driven edge/corner fracture, Voronoi concrete surface peels,
+and edge-rooted crack strips onto a copy of the protected original backup mesh
+(`orig_obj`), preserving outer UVs, outer materials, and non-concrete geometry.
 """
 
 from __future__ import annotations
@@ -18,10 +11,10 @@ import time
 from dataclasses import dataclass
 
 import bpy
+from mathutils import Vector
 
 from . import damage_concrete as dc
 from . import damage_state as ds
-from . import fracture_geonodes, geonodes, rust_bridge
 
 
 @dataclass
@@ -31,7 +24,7 @@ class DamageEvalResult:
     cur_tris: int = 0
     cutter_batches: int = 0
     stamp_count: int = 0
-    solver_used: str = "NONE"
+    solver_used: str = "DIRECT"
     elapsed_ms: float = 0.0
     message: str = ""
 
@@ -54,91 +47,64 @@ def resolve_inner_material(scene, dmg_settings=None, params: dict | None = None)
     return None
 
 
-def _blender_boolean_eval(
-    context,
-    scene,
-    orig_obj: bpy.types.Object,
-    target_obj: bpy.types.Object,
-    cutter_objs: list[bpy.types.Object],
-    inner_mat: bpy.types.Material | None,
-    uv_scale: float,
-    solver: str,
-) -> bool:
-    """Evaluate sequential Blender Boolean Difference modifiers onto `target_obj`."""
-    work_mesh = orig_obj.data.copy()
-    work_obj = bpy.data.objects.new(f"_FDT_DmgWork_{orig_obj.name}", work_mesh)
-    work_obj.matrix_world = target_obj.matrix_world.copy()
-    scene.collection.objects.link(work_obj)
+def resolve_target_material(scene, dmg_settings=None, params: dict | None = None) -> bpy.types.Material | None:
+    """Resolve optional concrete Target Material filter (None = affect all materials)."""
+    if dmg_settings is not None:
+        mat = getattr(dmg_settings, "target_material", None)
+        if mat is not None:
+            return mat
+    if params:
+        mat_name = str(params.get("target_material", "") or "")
+        if mat_name:
+            return bpy.data.materials.get(mat_name)
+    return None
 
-    temp_linked: list[bpy.types.Object] = []
-    try:
-        # Ensure all procedural cutters are linked to scene so Blender Boolean modifier sees them
-        for c_obj in cutter_objs:
-            if c_obj.name not in scene.collection.objects and not c_obj.users_collection:
-                scene.collection.objects.link(c_obj)
-                temp_linked.append(c_obj)
 
-        # Mark original faces fdt_orig = 1.0 before booleans
-        gn_mark = geonodes.ensure_mark_orig_group()
-        m_orig = work_obj.modifiers.new(name="FDT_DmgMarkOrig", type="NODES")
-        m_orig.node_group = gn_mark
+def _collect_local_stamps(target_obj: bpy.types.Object, did: str) -> list[dict]:
+    """Transform viewport Stamp objects into `target_obj` local coordinates."""
+    inv_mw = target_obj.matrix_world.inverted_safe()
+    inv_rot = inv_mw.to_3x3()
+    stamps_out: list[dict] = []
+    for st_obj in ds.list_stamps_for_did(did):
+        st_mw = st_obj.matrix_world
+        local_pos = inv_mw @ st_mw.translation
+        world_z = (st_mw.to_3x3() @ Vector((0.0, 0.0, 1.0)))
+        world_x = (st_mw.to_3x3() @ Vector((1.0, 0.0, 0.0)))
+        local_normal = (inv_rot @ world_z)
+        if local_normal.length_squared < 1e-8:
+            local_normal = Vector((0.0, 0.0, 1.0))
+        else:
+            local_normal.normalize()
+        local_x = (inv_rot @ world_x)
+        if local_x.length_squared < 1e-8:
+            local_x = Vector((1.0, 0.0, 0.0))
+        else:
+            local_x.normalize()
 
-        # Sequential Difference modifiers (non-overlapping batches + stamps)
-        for idx, c_obj in enumerate(cutter_objs):
-            mod = work_obj.modifiers.new(name=f"FDT_DmgBool_{idx:02d}", type="BOOLEAN")
-            mod.operation = "DIFFERENCE"
-            fracture_geonodes.apply_solver(mod, solver)
-            mod.object = c_obj
+        # Estimate radius & depth from mesh bounding box * object scale
+        bb = [Vector(c) for c in getattr(st_obj, "bound_box", ())]
+        if bb:
+            xs = [abs(p.x) * st_obj.scale.x for p in bb]
+            ys = [abs(p.y) * st_obj.scale.y for p in bb]
+            zs = [abs(p.z) * st_obj.scale.z for p in bb]
+            rad = max(0.015, max(max(xs), max(ys)))
+            dep = max(0.005, max(zs))
+        else:
+            rad = 0.10
+            dep = 0.03
 
-        # Assign inner material & UVMap0 on newly created cut faces (fdt_orig < 0.5)
-        if inner_mat is not None:
-            if inner_mat.name not in [m.name for m in work_mesh.materials if m]:
-                work_mesh.materials.append(inner_mat)
-        gn_uv = geonodes.ensure_cut_face_uv_group()
-        m_uv = work_obj.modifiers.new(name="FDT_DmgCutUV", type="NODES")
-        m_uv.node_group = gn_uv
-        if inner_mat is not None:
-            geonodes.set_modifier_socket(m_uv, "Cut Material", inner_mat)
-        geonodes.set_modifier_socket(m_uv, "UV Scale", float(uv_scale))
-
-        depsgraph = context.evaluated_depsgraph_get()
-        depsgraph.update()
-        eval_obj = work_obj.evaluated_get(depsgraph)
-        eval_mesh = bpy.data.meshes.new_from_object(
-            eval_obj,
-            preserve_all_data_layers=True,
-            depsgraph=depsgraph,
+        stamps_out.append(
+            {
+                "type": str(st_obj.get(ds.STAMP_TYPE_PROP, "CRATER") or "CRATER").upper(),
+                "local_pos": local_pos,
+                "local_normal": local_normal,
+                "local_x": local_x,
+                "radius": rad,
+                "depth": dep,
+                "seed": int(st_obj.get(ds.STAMP_SEED_PROP, 0)),
+            }
         )
-        if len(eval_mesh.polygons) == 0:
-            bpy.data.meshes.remove(eval_mesh)
-            return False
-
-        old_mesh = target_obj.data
-        old_name = old_mesh.name if old_mesh is not None else target_obj.name
-        target_obj.data = eval_mesh
-        if old_mesh is not None and old_mesh.users == 0:
-            try:
-                bpy.data.meshes.remove(old_mesh)
-            except Exception:
-                pass
-        if old_name not in bpy.data.meshes:
-            eval_mesh.name = old_name
-        return True
-    finally:
-        for obj in temp_linked:
-            try:
-                scene.collection.objects.unlink(obj)
-            except Exception:
-                pass
-        try:
-            bpy.data.objects.remove(work_obj, do_unlink=True)
-        except Exception:
-            pass
-        if work_mesh.users == 0:
-            try:
-                bpy.data.meshes.remove(work_mesh)
-            except Exception:
-                pass
+    return stamps_out
 
 
 def evaluate_damage_entry(
@@ -149,7 +115,7 @@ def evaluate_damage_entry(
     *,
     is_live: bool = True,
 ) -> DamageEvalResult:
-    """Re-evaluate concrete damage onto `entry`'s target mesh."""
+    """Evaluate Direct Noise-Driven Concrete Fracture onto `entry`'s target mesh."""
     t0 = time.perf_counter()
     did = str(entry.get("did") or "")
     target_obj = ds.find_target_by_did(did)
@@ -158,120 +124,78 @@ def evaluate_damage_entry(
         return DamageEvalResult(ok=False, message="Missing target or backup object")
 
     params = ds.normalize_params(entry.get("params"))
-    orig_tris = ds.count_mesh_tris(orig_obj.data)
+    orig_mesh: bpy.types.Mesh = orig_obj.data
+    orig_tris = ds.count_mesh_tris(orig_mesh)
     entry["orig_tris"] = orig_tris
 
-    # Keep backup world transform synced with live target object
     orig_obj.parent = None
     orig_obj.matrix_world = target_obj.matrix_world.copy()
     orig_obj.matrix_basis = target_obj.matrix_world.copy()
 
     eff_seed = int(params.get("seed", 0)) + int(entry.get("seed_offset", 0))
     inner_mat = resolve_inner_material(scene, dmg_settings, params)
-    uv_scale = float(params["texel_per_meter"]) / max(float(params["texture_size"]), 1.0)
+    target_mat = resolve_target_material(scene, dmg_settings, params)
+    local_stamps = _collect_local_stamps(target_obj, did)
 
-    proc_bms = dc.build_procedural_cutter_batches(orig_obj.data, params, eff_seed)
-    stamps = ds.list_stamps_for_did(did)
+    desired_mats: list[bpy.types.Material | None] = [orig_mesh.materials[i] for i in range(len(orig_mesh.materials))]
+    inner_mat_idx = -1
+    if inner_mat is not None:
+        if inner_mat in desired_mats:
+            inner_mat_idx = desired_mats.index(inner_mat)
+        else:
+            inner_mat_idx = len(desired_mats)
+            desired_mats.append(inner_mat)
 
-    # Zero cutters: restore clean original mesh
-    if not proc_bms and not stamps:
-        for bm in proc_bms:
-            bm.free()
+    out_mesh = dc.apply_direct_concrete_damage(
+        orig_mesh,
+        target_obj.matrix_world,
+        params,
+        eff_seed,
+        inner_mat_idx=inner_mat_idx,
+        target_mat=target_mat,
+        materials=desired_mats,
+        stamps=local_stamps,
+    )
+
+    if len(out_mesh.polygons) == 0:
+        bpy.data.meshes.remove(out_mesh)
         ds.restore_backup_to_object(target_obj, orig_obj)
         cur_tris = ds.count_mesh_tris(target_obj.data)
         entry["cur_tris"] = cur_tris
         return DamageEvalResult(
-            ok=True,
+            ok=False,
             orig_tris=orig_tris,
             cur_tris=cur_tris,
-            cutter_batches=0,
-            stamp_count=0,
-            solver_used="NONE",
+            stamp_count=len(local_stamps),
+            solver_used="DIRECT",
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            message="Empty result mesh; restored backup",
         )
 
-    temp_objs: list[bpy.types.Object] = []
-    temp_meshes: list[bpy.types.Mesh] = []
-    try:
-        for idx, bm in enumerate(proc_bms):
-            try:
-                c_mesh = bpy.data.meshes.new(f"_FDT_DmgCut_{did}_{idx:02d}")
-                bm.to_mesh(c_mesh)
-                c_mesh.update()
-            finally:
-                bm.free()
-            c_obj = bpy.data.objects.new(f"_FDT_DmgCut_{did}_{idx:02d}", c_mesh)
-            c_obj.matrix_world = target_obj.matrix_world.copy()
-            c_obj.matrix_basis = target_obj.matrix_world.copy()
-            temp_meshes.append(c_mesh)
-            temp_objs.append(c_obj)
+    old_mesh = target_obj.data
+    old_name = old_mesh.name if old_mesh is not None else target_obj.name
+    target_obj.data = out_mesh
+    if old_mesh is not None and old_mesh.users == 0:
+        try:
+            bpy.data.meshes.remove(old_mesh)
+        except Exception:
+            pass
+    if old_name not in bpy.data.meshes:
+        out_mesh.name = old_name
 
-        # Append user stamps AFTER procedural batches so Rust prefix cache preserves procedural cuts
-        all_cutters: list[bpy.types.Object] = temp_objs + stamps
-
-        solver_req = str(params.get("solver", "RUST") or "RUST").upper()
-        ok = False
-        solver_used = solver_req
-
-        if solver_req == "RUST" and rust_bridge.is_available():
-            depsgraph = context.evaluated_depsgraph_get()
-            res_ok, _ = rust_bridge.evaluate_target_with_cutters(
-                session_id=f"dmg_{did}",
-                target_obj=orig_obj,
-                cutter_objs=all_cutters,
-                depsgraph=depsgraph,
-                cut_material=inner_mat,
-                uv_scale=uv_scale,
-                res_obj=target_obj,
-                piece_objs=[],
-                is_live=is_live,
-                force_write=True,
-                include_edges=False,
-                apply_custom_normals=True,
-            )
-            ok = bool(res_ok)
-            solver_used = "RUST"
-            if not ok:
-                # Graceful fallback to Blender MANIFOLD if Rust encounters an edge case
-                solver_used = "MANIFOLD"
-                ok = _blender_boolean_eval(
-                    context, scene, orig_obj, target_obj, all_cutters, inner_mat, uv_scale, solver_used
-                )
-        else:
-            if solver_req == "RUST":
-                solver_used = "MANIFOLD"
-            ok = _blender_boolean_eval(
-                context, scene, orig_obj, target_obj, all_cutters, inner_mat, uv_scale, solver_used
-            )
-
-        if not ok:
-            ds.restore_backup_to_object(target_obj, orig_obj)
-
-        cur_tris = ds.count_mesh_tris(target_obj.data)
-        entry["cur_tris"] = cur_tris
-        return DamageEvalResult(
-            ok=ok,
-            orig_tris=orig_tris,
-            cur_tris=cur_tris,
-            cutter_batches=len(temp_objs),
-            stamp_count=len(stamps),
-            solver_used=solver_used,
-            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-    finally:
-        for obj in temp_objs:
-            try:
-                bpy.data.objects.remove(obj, do_unlink=True)
-            except Exception:
-                pass
-        for m in temp_meshes:
-            try:
-                if m.users == 0:
-                    bpy.data.meshes.remove(m)
-            except Exception:
-                pass
+    cur_tris = ds.count_mesh_tris(target_obj.data)
+    entry["cur_tris"] = cur_tris
+    return DamageEvalResult(
+        ok=True,
+        orig_tris=orig_tris,
+        cur_tris=cur_tris,
+        cutter_batches=0,
+        stamp_count=len(local_stamps),
+        solver_used="DIRECT",
+        elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+    )
 
 
 def release_damage_rust_session(did: str) -> None:
-    if did:
-        rust_bridge.destroy_session(f"dmg_{did}")
+    """No-op compatibility stub (Direct Noise Fracture uses no persistent Rust session)."""
+    return None

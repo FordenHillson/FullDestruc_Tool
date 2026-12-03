@@ -69,6 +69,7 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
         items=[
             ("APPLE_BITE", "Apple Bite", "Assign picked material to Apple Bite Cut Material"),
             ("DAMAGE", "Damage", "Assign picked material to Concrete Damage Inner Material"),
+            ("DAMAGE_TARGET", "Damage Target", "Assign picked material to Concrete Damage Target Material"),
         ],
         default="APPLE_BITE",
     )
@@ -114,6 +115,13 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
                                 dmg.inner_material = mat
                             except Exception as exc:
                                 print(f"[FullDestruc_Tool] Deferred inner_material assign failed: {exc}")
+                    elif pick_target == "DAMAGE_TARGET":
+                        dmg = getattr(scene, "fdt_damage", None)
+                        if dmg is not None:
+                            try:
+                                dmg.target_material = mat
+                            except Exception as exc:
+                                print(f"[FullDestruc_Tool] Deferred target_material assign failed: {exc}")
                     else:
                         settings = getattr(scene, "fdt_settings", None)
                         if settings is not None:
@@ -130,7 +138,10 @@ class FDT_OT_pick_surface_material(bpy.types.Operator):
                 return None
 
             bpy.app.timers.register(_deferred_assign, first_interval=0.05)
-            label_tgt = "Inner Concrete" if pick_target == "DAMAGE" else "Cut Material"
+            label_tgt = {
+                "DAMAGE": "Inner Concrete",
+                "DAMAGE_TARGET": "Target Concrete",
+            }.get(pick_target, "Cut Material")
             self.report({"INFO"}, f"{label_tgt} set: {picked_name}")
             return {"FINISHED"}
 
