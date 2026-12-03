@@ -429,7 +429,8 @@ def test_d10_thin_wall_thickness_clamp_and_no_floating_shards() -> None:
     comps = _count_connected_face_components(wall.data)
     assert comps == 1, f"Expected single solid concrete mesh without floating shards, got {comps} components"
     tris = ds.count_mesh_tris(wall.data)
-    assert 50 < tris <= 2400, f"Expected game-ready tri count <= 2400 on thin wall, got {tris}"
+    cap = dmg.target_added_tris + 200  # budget follows the preset's Max +Tris
+    assert 50 < tris <= cap, f"Expected game-ready tri count <= {cap} on thin wall, got {tris}"
 
     # Verify wall wasn't punched completely through (front and back faces still cover opposite Y sides)
     ys = [v.co.y for v in wall.data.vertices]

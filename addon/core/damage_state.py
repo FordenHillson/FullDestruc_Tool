@@ -66,7 +66,7 @@ CONCRETE_PRESETS: dict[str, dict] = {
         "crack_width": 0.008,
         "crack_depth": 0.008,
         "simplify_strength": 0.60,
-        "target_added_tris": 800,
+        "target_added_tris": 1500,
     },
     "MEDIUM": {
         "detail_level": "MEDIUM",
@@ -88,10 +88,10 @@ CONCRETE_PRESETS: dict[str, dict] = {
         "crack_width": 0.009,
         "crack_depth": 0.010,
         "simplify_strength": 0.45,
-        "target_added_tris": 1500,
+        "target_added_tris": 3500,
     },
     "HEAVY": {
-        "detail_level": "MEDIUM",
+        "detail_level": "HIGH",
         "enable_edge_chip": True,
         "edge_depth": 0.055,
         "edge_length": 0.22,
@@ -110,7 +110,7 @@ CONCRETE_PRESETS: dict[str, dict] = {
         "crack_width": 0.010,
         "crack_depth": 0.012,
         "simplify_strength": 0.40,
-        "target_added_tris": 2200,
+        "target_added_tris": 7000,
     },
 }
 
@@ -141,7 +141,7 @@ def default_params() -> dict:
         "crack_width": 0.009,
         "crack_depth": 0.010,
         "simplify_strength": 0.45,
-        "target_added_tris": 1500,
+        "target_added_tris": 3500,
         "texel_per_meter": 512.0,
         "texture_size": 1024.0,
         "apply_weighted_normal": True,

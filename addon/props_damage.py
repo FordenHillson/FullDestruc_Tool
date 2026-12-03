@@ -376,7 +376,7 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
     target_added_tris: IntProperty(
         name="Max +Tris",
         description="Target maximum added triangles in the damaged zone on Bake (0 = unlimited)",
-        default=1500,
+        default=3500,
         min=0,
         max=20000,
     )
