@@ -44,40 +44,40 @@ def _on_popup_mode_changed(self, context) -> None:
 class FDT_OT_rename_popup(bpy.types.Operator):
     bl_idname = "fdt.rename_popup"
     bl_label = "Rename Objects"
-    bl_description = "กรอกชื่อใหม่หรือรหัส ID เพื่อเปลี่ยนชื่อ Object ที่เลือก (ไม่ผูกกับ Zone)"
+    bl_description = "Enter a new name or ID code to rename the selected objects (not tied to a Zone)"
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(
         name="Mode",
-        description="เลือกรูปแบบการเปลี่ยนชื่อ: พิมพ์ชื่อใหม่ทั้งหมด หรือเปลี่ยนเฉพาะส่วน ID ในชื่อเดิม",
+        description="Rename style: type a full new name, or replace only the ID part of the existing name",
         items=[
-            ("FULL", "Full Name", "พิมพ์ชื่อใหม่ตรง ๆ (เลือกหลายชิ้นรันเลข _01, _02 อัตโนมัติ)"),
-            ("TAG", "Replace ID", "เปลี่ยนเฉพาะส่วน _ID-... หรือ _FDST_ID-... ในชื่อเดิม (เช่น _ID-B_18 -> _ID-A_18)"),
+            ("FULL", "Full Name", "Type the new name directly (multiple selection auto-numbers _01, _02)"),
+            ("TAG", "Replace ID", "Replace only the _ID-... or _FDST_ID-... part of the existing name (e.g. _ID-B_18 -> _ID-A_18)"),
         ],
         default="FULL",
         update=_on_popup_mode_changed,
     )
     new_text: StringProperty(
         name="New Name",
-        description="พิมพ์ชื่อใหม่ หรือรหัส ID ที่ต้องการ (ไม่ผูกกับ Zone)",
+        description="Type the new name or the ID code you want (not tied to a Zone)",
         default="",
         maxlen=63,
     )
     auto_number: BoolProperty(
         name="Auto #",
-        description="เติมเลขลำดับ _01, _02 ต่อท้ายอัตโนมัติเมื่อเลือกหลายชิ้น",
+        description="Automatically append sequence numbers _01, _02 when multiple objects are selected",
         default=True,
     )
     start_index: IntProperty(
         name="Start",
-        description="เลขเริ่มต้นสำหรับรันเลขลำดับเมื่อเลือกหลายชิ้น",
+        description="Starting number for the sequence when multiple objects are selected",
         default=1,
         min=0,
         max=9999,
     )
     sync_mesh: BoolProperty(
         name="Sync Mesh",
-        description="เปลี่ยนชื่อ Mesh Data ให้ตรงกับชื่อ Object ด้วย",
+        description="Rename the Mesh Data to match the Object name too",
         default=True,
     )
 
@@ -85,7 +85,7 @@ class FDT_OT_rename_popup(bpy.types.Operator):
         global _POPUP_LOADING
         targets = rename_tool.get_target_objects(context)
         if not targets:
-            self.report({"WARNING"}, "กรุณาเลือก Object ที่ต้องการเปลี่ยนชื่อก่อน")
+            self.report({"WARNING"}, "Please select the objects you want to rename first")
             return {"CANCELLED"}
 
         ref = getattr(context, "active_object", None)
@@ -172,13 +172,13 @@ class FDT_OT_rename_popup(bpy.types.Operator):
 class FDT_OT_rename_objects(bpy.types.Operator):
     bl_idname = "fdt.rename_objects"
     bl_label = "Rename Selected"
-    bl_description = "เปลี่ยนชื่อ Object ที่เลือกตามข้อความที่กรอก (ไม่ผูกกับ Zone และซิงก์ Apple Bite session ให้อัตโนมัติ)"
+    bl_description = "Rename the selected objects with the entered text (not tied to a Zone; the Apple Bite session is synced automatically)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         settings = getattr(context.scene, "fdt_settings", None)
         if settings is None:
-            self.report({"WARNING"}, "ไม่พบการตั้งค่า FullDestruc")
+            self.report({"WARNING"}, "FullDestruc settings not found")
             return {"CANCELLED"}
 
         targets = rename_tool.get_target_objects(context)
@@ -200,14 +200,14 @@ class FDT_OT_rename_objects(bpy.types.Operator):
 class FDT_OT_rename_pick_active(bpy.types.Operator):
     bl_idname = "fdt.rename_pick_active"
     bl_label = "Copy Active Name"
-    bl_description = "ดึงชื่อ (หรือรหัส ID) ของ Object ที่เลือกอยู่มาใส่ในช่องกรอกเพื่อแก้ต่อได้ทันที"
+    bl_description = "Copy the (name or ID code of the) selected object into the text field so you can edit it right away"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
         settings = getattr(context.scene, "fdt_settings", None)
         targets = rename_tool.get_target_objects(context)
         if settings is None or not targets:
-            self.report({"WARNING"}, "กรุณาเลือก Object ก่อน")
+            self.report({"WARNING"}, "Please select an object first")
             return {"CANCELLED"}
 
         ref = getattr(context, "active_object", None)
@@ -218,7 +218,7 @@ class FDT_OT_rename_pick_active(bpy.types.Operator):
         if mode == "TAG":
             picked = rename_tool.extract_id_from_name(ref.name)
             if not picked:
-                self.report({"INFO"}, f"'{ref.name}' ยังไม่มีรหัส _ID- — พิมพ์รหัสใหม่ได้เลย")
+                self.report({"INFO"}, f"'{ref.name}' has no _ID- code yet — type a new one")
                 return {"FINISHED"}
             settings.rename_text = picked
         else:

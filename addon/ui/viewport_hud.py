@@ -543,7 +543,7 @@ class FDT_OT_viewport_zone_quick(bpy.types.Operator):
 
     bl_idname = "fdt.viewport_zone_quick"
     bl_label = "Quick Zone"
-    bl_description = "เลือกหรือเปลี่ยน Zone ของกล่องตัดที่เลือกอยู่ (หรือ Active Zone สำหรับกล่องถัดไป)"
+    bl_description = "Pick or change the Zone of the selected box cutter (or the Active Zone for the next box)"
     bl_options = {"REGISTER"}
 
     def invoke(self, context, event):

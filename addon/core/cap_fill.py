@@ -1028,7 +1028,7 @@ def manual_fill_cut_caps(
         if not sel_edge_indices and not sel_face_indices:
             return (
                 False,
-                "กรุณาเลือกขอบรูที่เปิดอยู่ (Open Boundary Edges) หรือเลือกผิวที่มองทะลุใน Edit Mode",
+                "Please select the open boundary edges of the hole, or the see-through faces, in Edit Mode",
                 0,
             )
 
@@ -1133,16 +1133,16 @@ def manual_fill_cut_caps(
             bpy.ops.object.mode_set(mode="EDIT")
 
         if total_tris == 0:
-            return False, "ไม่สามารถปิดช่องจากส่วนที่เลือกได้ (ลองเลือกขอบรอบรูให้ครบวง หรือเลือกผิวที่ทะลุ)", 0
+            return False, "Could not fill the gap from the selection (try selecting the full loop of edges around the hole, or the see-through faces)", 0
         if lined_faces > 0:
             return (
                 True,
-                f"สร้างผิวปิดด้านใน {lined_faces} หน้า พร้อม Cut Material + Box UV แล้ว",
+                f"Built {lined_faces} inner lining face(s) with Cut Material + Box UV",
                 lined_faces,
             )
         return (
             True,
-            f"ปิดหน้าตัดเพิ่ม {total_tris} หน้า ({filled_loops} ช่อง) พร้อม Cut Material + Box UV + Sharp Edge แล้ว",
+            f"Filled {total_tris} cut face(s) ({filled_loops} gap(s)) with Cut Material + Box UV + Sharp Edge",
             total_tris,
         )
 
@@ -1153,7 +1153,7 @@ def manual_fill_cut_caps(
     if not targets and active is not None and active.type == "MESH" and active.data is not None:
         targets = [active]
     if not targets:
-        return False, "กรุณาเลือกโมเดลที่ตัดแล้วก่อนกด Fill Cut Cap", 0
+        return False, "Please select a cut model before pressing Fill Cut Cap", 0
 
     total_loops = 0
     total_cap_tris = 0
@@ -1213,12 +1213,12 @@ def manual_fill_cut_caps(
     if grand_total == 0:
         return (
             True,
-            "ไม่พบช่องโหว่หรือผิวทะลุบนแนวตัดแล้ว (ถ้าจะปิดจุดเฉพาะ ให้เข้า Edit Mode แล้วเลือกขอบหรือผิวแล้วกด Fill Cut Cap)",
+            "No gaps or see-through faces found on the cut plane (to fill a specific spot, enter Edit Mode, select the edges or faces and press Fill Cut Cap)",
             0,
         )
     parts = []
     if total_cap_tris > 0:
-        parts.append(f"ปิดหน้าตัด {total_cap_tris} หน้า ({total_loops} ช่อง)")
+        parts.append(f"Filled {total_cap_tris} cut face(s) ({total_loops} gap(s))")
     if total_lined_tris > 0:
-        parts.append(f"ปิดผิวด้านในที่ทะลุ {total_lined_tris} หน้า")
-    return True, f"{' + '.join(parts)} พร้อม Cut Material + Box UV + Sharp Edge แล้ว", grand_total
+        parts.append(f"Lined {total_lined_tris} see-through inner face(s)")
+    return True, f"{' + '.join(parts)}, with Cut Material + Box UV + Sharp Edge", grand_total

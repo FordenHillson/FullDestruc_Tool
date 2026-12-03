@@ -2152,7 +2152,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
 
     session = load_session(context.scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite"
+        return False, "Apple Bite mode has not been started"
 
     target_win = context.window
     target_area = context.area if (context.area and context.area.type == "VIEW_3D") else None
@@ -2170,7 +2170,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
                 break
 
     if target_win is None or target_area is None:
-        return False, "ไม่พบหน้าต่าง 3D Viewport"
+        return False, "No 3D Viewport window found"
 
     for reg in target_area.regions:
         if reg.type == "WINDOW":
@@ -2178,7 +2178,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
             break
     rv3d = target_area.spaces.active.region_3d if target_area.spaces.active else None
     if target_region is None or rv3d is None:
-        return False, "ไม่สามารถดึงมุมกล้องจาก 3D Viewport ได้"
+        return False, "Could not read the camera from the 3D Viewport"
 
     close_draw_overlay()
     _ensure_qapp()
@@ -2241,7 +2241,7 @@ def open_draw_cutter_overlay(context: bpy.types.Context, zone: str | None = None
         _overlay_timer_running = True
         bpy.app.timers.register(_overlay_event_pump, first_interval=0.016, persistent=False)
 
-    return True, f"เปิดโหมดวาดตัวตัด (โซน {active_zone}) แล้ว — วาดปิดรูป แล้วกด Ctrl+ลูกกลิ้ง ปรับจุด หรือคลิกปุ่มกลางเปิดวงล้อได้เลย"
+    return True, f"Draw cutter mode opened (zone {active_zone}) — draw a closed shape, then use Ctrl+wheel to adjust points or middle-click to open the wheel menu"
 
 
 def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tuple[bool, str]:
@@ -2255,11 +2255,11 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
 
     session = load_session(context.scene)
     if session is None:
-        return False, "ยังไม่ได้เริ่มโหมด Apple Bite"
+        return False, "Apple Bite mode has not been started"
 
     cutter_obj = bpy.data.objects.get(cutter_name)
     if cutter_obj is None or cutter_obj.type != "MESH" or not bool(cutter_obj.get(apple_bite.CUTTER_PROP, False)):
-        return False, f"ไม่พบตัวตัด '{cutter_name}'"
+        return False, f"Cutter '{cutter_name}' not found"
 
     target_win = context.window
     target_area = context.area if (context.area and context.area.type == "VIEW_3D") else None
@@ -2277,7 +2277,7 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
                 break
 
     if target_win is None or target_area is None:
-        return False, "ไม่พบหน้าต่าง 3D Viewport"
+        return False, "No 3D Viewport window found"
 
     for reg in target_area.regions:
         if reg.type == "WINDOW":
@@ -2285,7 +2285,7 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
             break
     rv3d = target_area.spaces.active.region_3d if target_area.spaces.active else None
     if target_region is None or rv3d is None:
-        return False, "ไม่สามารถดึงมุมกล้องจาก 3D Viewport ได้"
+        return False, "Could not read the camera from the 3D Viewport"
 
     close_draw_overlay()
     _ensure_qapp()
@@ -2336,7 +2336,7 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
             print(f"[FullDestruc_Tool] Draw Cut sculpt failed: {exc}")
             st = getattr(bpy.context.scene, "fdt_settings", None)
             if st is not None:
-                st.last_status = f"แต่งตัวตัดไม่สำเร็จ: {exc}"
+                st.last_status = f"Sculpting the cutter failed: {exc}"
         _tag_all_view3d_redraw()
 
     def _on_cancel() -> None:
@@ -2370,4 +2370,4 @@ def open_draw_sculpt_overlay(context: bpy.types.Context, cutter_name: str) -> tu
         _overlay_timer_running = True
         bpy.app.timers.register(_overlay_event_pump, first_interval=0.016, persistent=False)
 
-    return True, f"เปิดโหมดวาดแต่งตัวตัด '{cutter_name}' (โซน {cutter_zone}) แล้ว — กด Tab ขยับกล้อง หรือวาดปิดรูปแล้วเลือก ปาดออก / เก็บข้างใน / ต่อเติม ได้เลย"
+    return True, f"Draw-sculpt mode opened for '{cutter_name}' (zone {cutter_zone}) — press Tab to move the camera, or draw a closed shape and pick Carve Out / Keep Inside / Add Shape"

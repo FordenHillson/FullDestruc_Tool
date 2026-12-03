@@ -275,7 +275,7 @@ def rename_objects(
     """
     objs = [o for o in objects if o is not None]
     if not objs:
-        return False, "กรุณาเลือก Object ที่ต้องการเปลี่ยนชื่อก่อน", []
+        return False, "Please select the objects to rename first", []
 
     plan = build_target_names(
         objs,
@@ -285,11 +285,11 @@ def rename_objects(
         start_index=start_index,
     )
     if not plan:
-        return False, "กรุณากรอกชื่อใหม่ก่อนกด Rename", []
+        return False, "Please enter a new name before pressing Rename", []
 
     to_rename = [(obj, obj.name, desired) for obj, desired in plan if desired and desired != obj.name]
     if not to_rename:
-        return False, "ชื่อ Object เหมือนเดิมอยู่แล้ว", []
+        return False, "The object name is already the same", []
 
     # Two-phase rename prevents spurious .001 collisions when target names overlap within the batch.
     batch_old_names = {old for _, old, _ in to_rename}
@@ -318,15 +318,15 @@ def rename_objects(
                         data.name = new_data_name
 
     if not renamed_pairs:
-        return False, "ไม่มี Object ที่ถูกเปลี่ยนชื่อ", []
+        return False, "No objects were renamed", []
 
     scene = getattr(context, "scene", None) if context is not None else getattr(bpy.context, "scene", None)
     _sync_apple_bite_references(scene, renamed_map)
 
     if len(renamed_pairs) == 1:
         old_n, new_n = renamed_pairs[0]
-        msg = f"เปลี่ยนชื่อ '{old_n}' -> '{new_n}' แล้ว"
+        msg = f"Renamed '{old_n}' -> '{new_n}'"
     else:
         first_old, first_new = renamed_pairs[0]
-        msg = f"เปลี่ยนชื่อ {len(renamed_pairs)} ชิ้นแล้ว (เช่น {first_old} -> {first_new})"
+        msg = f"Renamed {len(renamed_pairs)} piece(s) (e.g. {first_old} -> {first_new})"
     return True, msg, renamed_pairs

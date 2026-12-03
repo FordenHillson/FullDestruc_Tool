@@ -403,7 +403,7 @@ def _commit_timer():
 class FDT_OT_rebar_create(bpy.types.Operator):
     bl_idname = "fdt.rebar_create"
     bl_label = "Create Rebar"
-    bl_description = "เลือกเฉพาะแผ่นที่ตรงกับวัสดุที่เลือก แล้วทำชุดเหล็กขึ้นมาให้ปรับค่าก่อนตรึง (Bake)"
+    bl_description = "Target only the faces matching the selected material, then create a rebar set you can tweak before baking"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -415,7 +415,7 @@ class FDT_OT_rebar_create(bpy.types.Operator):
         settings = _rebar_settings(context)
         host = context.active_object
         if settings is None or settings.target_material is None:
-            self.report({"WARNING"}, "เลือก Target Material ก่อนสร้าง Rebar")
+            self.report({"WARNING"}, "Select a Target Material before creating a rebar")
             return {"CANCELLED"}
         if host.mode != "OBJECT":
             try:
@@ -426,7 +426,7 @@ class FDT_OT_rebar_create(bpy.types.Operator):
         params = settings_to_params(settings)
         faces = resolve_faces(context, host, settings)
         if not faces:
-            self.report({"WARNING"}, "ไม่พบ face ที่ material ตรงกัน — เลือก face หรือเปลี่ยน Target Material")
+            self.report({"WARNING"}, "No faces found with the matching material — select faces or change the Target Material")
             return {"CANCELLED"}
 
         estimate = estimate_for(host.data, faces, params)
@@ -434,7 +434,7 @@ class FDT_OT_rebar_create(bpy.types.Operator):
         if estimate > params["max_bars"]:
             self.report(
                 {"WARNING"},
-                f"คาดการณ์ ~{estimate} แท่ง เกิน cap {params['max_bars']} — ตัดที่ cap อัตโนมัติ",
+                f"Estimated ~{estimate} bars, over the cap of {params['max_bars']} — will be cut off at the cap automatically",
             )
 
         sid = st.new_sid({e.sid for e in st.load_registry(scene)})
@@ -465,7 +465,7 @@ class FDT_OT_rebar_create(bpy.types.Operator):
         )
         if not st.add_entry(entry, scene):
             bpy.data.objects.remove(obj, do_unlink=True)
-            self.report({"ERROR"}, "ไม่สามารถลงทะเบียน generator ใหม่ได้")
+            self.report({"ERROR"}, "Could not register the new generator")
             return {"CANCELLED"}
 
         _apply_label(entry, obj, label)
@@ -477,8 +477,8 @@ class FDT_OT_rebar_create(bpy.types.Operator):
         try:
             result = build_preview(entry, params, context, overlay_only=False)
             settings.rebar_status = (
-                f"สร้าง {result.bar_count} แท่ง ({sid[:8]})"
-                + (" · วัสดุโหลดจาก blend" if source == "appended" else "")
+                f"Built {result.bar_count} bars ({sid[:8]})"
+                + (" · material loaded from the blend" if source == "appended" else "")
             )
         except Exception as exc:
             settings.rebar_status = f"Rebar create error: {exc}"
@@ -492,20 +492,20 @@ class FDT_OT_rebar_create(bpy.types.Operator):
             bpy.context.view_layer.objects.active = obj
         except Exception:
             pass
-        self.report({"INFO"}, f"สร้าง Rebar {sid[:8]} แล้ว — ปรับค่าแล้วกด Bake")
+        self.report({"INFO"}, f"Rebar {sid[:8]} created — tweak the values, then press Bake")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_reroll_seed(bpy.types.Operator):
     bl_idname = "fdt.rebar_reroll_seed"
     bl_label = "Reroll Seed"
-    bl_description = "สุ่ม Seed ใหม่ — ได้ลายเหล็กชุดใหม่โดยค่าอื่นทั้งหมดไม่เปลี่ยน"
+    bl_description = "Randomize the Seed — a new bar pattern with every other value unchanged"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
         settings = _rebar_settings(context)
         if settings is None:
-            self.report({"WARNING"}, "ไม่พบ buffer ของ Rebar")
+            self.report({"WARNING"}, "No rebar buffer found")
             return {"CANCELLED"}
         import random as _random
 
@@ -518,7 +518,7 @@ class FDT_OT_rebar_reroll_seed(bpy.types.Operator):
 class FDT_OT_rebar_rebuild(bpy.types.Operator):
     bl_idname = "fdt.rebar_rebuild"
     bl_label = "Re-apply Rebar to Surface"
-    bl_description = "ใช้เฉพาะตอนผิวถูกตัดใหม่หรือล้างรอย — ปรับค่าปกติระบบอัปเดตเอง ไม่ต้องกดปุ่มนี้"
+    bl_description = "Only use when the surface was recut or the marks were wiped — for normal value changes the system updates by itself, no button needed"
     bl_options = {"REGISTER"}
 
     sid: StringProperty(name="Generator sid", default="")
@@ -535,7 +535,7 @@ class FDT_OT_rebar_rebuild(bpy.types.Operator):
         else:
             entry, _obj = active_entry(context)
         if entry is None:
-            self.report({"WARNING"}, "ไม่พบ generator ที่กำลังใช้งาน")
+            self.report({"WARNING"}, "No active generator found")
             return {"CANCELLED"}
         params = settings_to_params(settings)
         st.update_entry(st.replace_params(entry, params))
@@ -545,14 +545,14 @@ class FDT_OT_rebar_rebuild(bpy.types.Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         settings.rebar_estimate = result.bar_count
-        settings.rebar_status = f"ปรับเหล็ก {result.bar_count} แท่งให้เข้ากับผิวใหม่แล้ว — กด Bake เพื่อบันทึก"
+        settings.rebar_status = f"Refit {result.bar_count} bars to the new surface — press Bake to save"
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_bake(bpy.types.Operator):
     bl_idname = "fdt.rebar_bake"
     bl_label = "Bake Rebar"
-    bl_description = "บันทึกค่าที่ปรับไว้เป็นชุดถาวร และยุบหมวดลุคเหล็ก/ขั้นสูง — ถ้าผิวเปลี่ยนให้กด Re-apply ก่อน"
+    bl_description = "Save the tweaked values as a permanent set and collapse the Bar Look / Advanced sections — if the surface changed, press Re-apply first"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -561,7 +561,7 @@ class FDT_OT_rebar_bake(bpy.types.Operator):
         rebar_overlay.clear()
         entry, obj = active_entry(context)
         if entry is None or obj is None:
-            self.report({"WARNING"}, "ไม่พบ generator ที่กำลังใช้งาน")
+            self.report({"WARNING"}, "No active generator found")
             return {"CANCELLED"}
         settings = _rebar_settings(context)
         params = settings_to_params(settings)
@@ -584,15 +584,15 @@ class FDT_OT_rebar_bake(bpy.types.Operator):
         st.move_to_collection(obj, entry, context.scene)
         st.update_entry(entry, context.scene)
         if settings is not None:
-            settings.rebar_status = f"บันทึกชุด {entry.sid8} แล้ว"
-        self.report({"INFO"}, f"Bake rebar {entry.sid8} แล้ว")
+            settings.rebar_status = f"Saved rebar set {entry.sid8}"
+        self.report({"INFO"}, f"Rebar {entry.sid8} baked")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_reedit(bpy.types.Operator):
     bl_idname = "fdt.rebar_reedit"
     bl_label = "Re-edit Rebar"
-    bl_description = "เอาค่าที่ตรึงไว้กลับมาในแผง แล้วเปิดหมวดลุคเหล็กและขั้นสูงให้ปรับต่อทันที"
+    bl_description = "Bring the baked values back into the panel and open the Bar Look / Advanced sections for immediate tweaking"
     bl_options = {"REGISTER"}
 
     sid: StringProperty(name="Generator sid", default="")
@@ -604,7 +604,7 @@ class FDT_OT_rebar_reedit(bpy.types.Operator):
             sid = str(settings.rebar_active_sid or "")
         entry = st.find_entry(sid, context.scene)
         if entry is None:
-            self.report({"WARNING"}, "ไม่พบ generator ที่ต้องการแก้ไข")
+            self.report({"WARNING"}, "No generator found to edit")
             return {"CANCELLED"}
         obj = st.resolve_object(entry)
         params = st.load_params(obj) if obj is not None else entry.params
@@ -618,7 +618,7 @@ class FDT_OT_rebar_reedit(bpy.types.Operator):
             settings.ui_show_basics = True
             settings.ui_show_look = True
             settings.ui_show_advanced = True
-            settings.rebar_status = f"กำลังแก้ชุด {entry.sid8} · เปิด ลุคเหล็ก/ขั้นสูงให้แล้ว"
+            settings.rebar_status = f"Editing set {entry.sid8} · Bar Look / Advanced opened for you"
         entry.baked = False
         entry.stale = False
         st.update_entry(entry, context.scene)
@@ -637,7 +637,7 @@ class FDT_OT_rebar_reedit(bpy.types.Operator):
 class FDT_OT_rebar_select_faces(bpy.types.Operator):
     bl_idname = "fdt.rebar_select_faces"
     bl_label = "Select Rebar Faces"
-    bl_description = "เข้าโหมดแก้ไขแล้วเลือกเฉพาะแผ่นของชุดนี้ · กด Shift เพื่อเพิ่ม, Alt เพื่อลบ"
+    bl_description = "Enter Edit Mode and select only this set's faces · Shift adds, Alt removes"
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(
@@ -663,7 +663,7 @@ class FDT_OT_rebar_select_faces(bpy.types.Operator):
         entry = st.find_entry(sid, context.scene)
         host = st.resolve_host(entry) if entry is not None else None
         if host is None or getattr(host, "data", None) is None:
-            self.report({"WARNING"}, "ไม่พบ host mesh ของ generator นี้")
+            self.report({"WARNING"}, "No host mesh found for this generator")
             return {"CANCELLED"}
 
         if context.object is not None and context.object.mode != "OBJECT":
@@ -703,14 +703,14 @@ class FDT_OT_rebar_select_faces(bpy.types.Operator):
         for face in bm.faces:
             face.select_set(face.index in wanted)
         bmesh.update_edit_mesh(host.data, loop_triangles=False, destructive=False)
-        self.report({"INFO"}, f"เลือก {len(tagged)} face ของ {entry.sid8} แล้ว")
+        self.report({"INFO"}, f"Selected {len(tagged)} face(s) of {entry.sid8}")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_delete(bpy.types.Operator):
     bl_idname = "fdt.rebar_delete"
     bl_label = "Delete Rebar"
-    bl_description = "ลบชุดเหล็ก — ถ้ายังมีรอยบนผิวค้างอยู่ระบบจะไม่ให้ลบ ให้ลบรอยก่อน"
+    bl_description = "Delete the rebar set — if surface marks are still there, deletion is refused until the marks are cleared"
     bl_options = {"REGISTER", "UNDO"}
 
     sid: StringProperty(name="Generator sid", default="")
@@ -722,7 +722,7 @@ class FDT_OT_rebar_delete(bpy.types.Operator):
             sid = str(settings.rebar_active_sid or "")
         entry = st.find_entry(sid, context.scene)
         if entry is None:
-            self.report({"WARNING"}, "ไม่พบ generator ที่ต้องการลบ")
+            self.report({"WARNING"}, "No generator found to delete")
             return {"CANCELLED"}
         ok, reason = st.delete_guard(entry.sid, context.scene)
         if not ok:
@@ -737,7 +737,7 @@ class FDT_OT_rebar_delete(bpy.types.Operator):
             settings.rebar_estimate = 0
             settings.rebar_status = ""
         rebar_overlay.clear()
-        self.report({"INFO"}, f"ลบ generator {entry.sid8} แล้ว")
+        self.report({"INFO"}, f"Deleted generator {entry.sid8}")
         return {"FINISHED"}
 
 
@@ -765,7 +765,7 @@ def resolve_remove_target(context, explicit_sid: str = ""):
     if sid:
         entry = st.find_entry(sid, getattr(context, "scene", None))
         if entry is None:
-            return None, "ไม่พบชุดเหล็กที่ต้องการลบ"
+            return None, "No rebar set found to delete"
         return entry, ""
 
     # The active object wins even when several rebars are selected: it is the
@@ -782,7 +782,7 @@ def resolve_remove_target(context, explicit_sid: str = ""):
 
     selected = selected_rebar_entries(context)
     if len(selected) > 1:
-        return None, "เลือกเฉพาะเหล็กชุดเดียวที่จะลบ"
+        return None, "Select only one rebar set to delete"
     if len(selected) == 1:
         return selected[0], ""
 
@@ -790,20 +790,20 @@ def resolve_remove_target(context, explicit_sid: str = ""):
     if len(states) == 1:
         return next(iter(states.values())).entry, ""
     if len(states) > 1:
-        return None, "เลือกเหล็กชุดที่ต้องการลบในวิวพอร์ตก่อน"
+        return None, "Select the rebar set to delete in the viewport first"
 
     settings = _rebar_settings(context)
     sid = str(getattr(settings, "rebar_active_sid", "") or "") if settings is not None else ""
     entry = st.find_entry(sid, getattr(context, "scene", None)) if sid else None
     if entry is None:
-        return None, "ยังไม่มีชุดเหล็กที่จะลบ"
+        return None, "There is no rebar set to delete yet"
     return entry, ""
 
 
 class FDT_OT_rebar_remove(bpy.types.Operator):
     bl_idname = "fdt.rebar_remove"
     bl_label = "Remove Rebar Set"
-    bl_description = "ลบชุดเหล็กที่เลือกอยู่ในวิวพอร์ตในคลิกเดียว — ลบรอยที่ทิ้งไว้บนผิวให้ด้วย กด Ctrl+Z เพื่อคืน"
+    bl_description = "Delete the rebar set selected in the viewport in one click — it also wipes the marks left on the surface. Ctrl+Z to undo"
     bl_options = {"REGISTER", "UNDO"}
 
     sid: StringProperty(name="Generator sid", default="")
@@ -833,14 +833,14 @@ class FDT_OT_rebar_remove(bpy.types.Operator):
             settings.rebar_estimate = 0
             settings.rebar_status = ""
         rebar_overlay.clear()
-        self.report({"INFO"}, f"ลบชุด {entry.sid8} แล้ว (ล้างรอยบนผิว {cleared} จุด)")
+        self.report({"INFO"}, f"Deleted set {entry.sid8} (cleared {cleared} surface mark(s))")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_clear_faces(bpy.types.Operator):
     bl_idname = "fdt.rebar_clear_faces"
     bl_label = "Clear Rebar Faces"
-    bl_description = "ลบรอยบนผิวของชุดนี้โดยไม่ลบเหล็ก แล้วกด Re-apply และ Bake เพื่อบันทึกใหม่"
+    bl_description = "Clear this set's surface marks without deleting the bars, then press Re-apply and Bake to save again"
     bl_options = {"REGISTER", "UNDO"}
 
     sid: StringProperty(name="Generator sid", default="")
@@ -852,39 +852,39 @@ class FDT_OT_rebar_clear_faces(bpy.types.Operator):
             sid = str(settings.rebar_active_sid or "")
         entry = st.find_entry(sid, context.scene)
         if entry is None:
-            self.report({"WARNING"}, "ไม่พบ generator ที่ต้องการล้าง tag")
+            self.report({"WARNING"}, "No generator found to clear tags for")
             return {"CANCELLED"}
         count = st.clear_tags_for_entry(entry)
         st.set_stale(entry.sid, True, context.scene)
         if settings is not None:
-            settings.rebar_status = f"ล้างรอย {count} จุด ({entry.sid8}) — Re-apply แล้ว Bake"
-        self.report({"INFO"}, f"ล้างรอย {count} จุดแล้ว — กด Re-apply แล้ว Bake เพื่อบันทึกใหม่")
+            settings.rebar_status = f"Cleared {count} mark(s) ({entry.sid8}) — Re-apply, then Bake"
+        self.report({"INFO"}, f"Cleared {count} mark(s) — press Re-apply, then Bake to save again")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_load_material(bpy.types.Operator):
     bl_idname = "fdt.rebar_load_material"
     bl_label = "Load Rebar Material"
-    bl_description = "นำผิวเหล็กที่แนบมากับตัวโปรแกรมมาใส่ช่อง Rebar Mat ให้เลย"
+    bl_description = "Load the rebar material bundled with the add-on straight into the Rebar Mat field"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
         mat, source = st.ensure_rebar_material()
         if mat is None:
-            self.report({"WARNING"}, "ไม่พบไฟล์ material ที่แนบมากับ addon")
+            self.report({"WARNING"}, "No material file bundled with the add-on found")
             return {"CANCELLED"}
         settings = _rebar_settings(context)
         if settings is not None:
             settings.rebar_material = mat
             settings.rebar_status = f"Rebar material: {mat.name} ({source})"
-        self.report({"INFO"}, f"โหลด {mat.name} ({source}) แล้ว")
+        self.report({"INFO"}, f"Loaded {mat.name} ({source})")
         return {"FINISHED"}
 
 
 class FDT_OT_rebar_pick_material(bpy.types.Operator):
     bl_idname = "fdt.rebar_pick_material"
     bl_label = "Pick Rebar Material from Surface"
-    bl_description = "คลิกที่ผิวในหน้าต่างสามมิติ เพื่อดูดวัสดุมาใส่ช่องที่เลือก"
+    bl_description = "Click a surface in the 3D Viewport to pick its material into the selected slot"
     bl_options = {"REGISTER", "UNDO"}
 
     slot: EnumProperty(
@@ -895,11 +895,11 @@ class FDT_OT_rebar_pick_material(bpy.types.Operator):
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != "VIEW_3D":
-            self.report({"WARNING"}, "กรุณากดหลอดดูดจากหน้าต่าง 3D View")
+            self.report({"WARNING"}, "Please use the eyedropper from the 3D Viewport window")
             return {"CANCELLED"}
         context.window.cursor_modal_set("EYEDROPPER")
         context.window_manager.modal_handler_add(self)
-        self.report({"INFO"}, "คลิกซ้ายบนผิวโมเดลเพื่อดูด Material (คลิกขวา / ESC เพื่อยกเลิก)")
+        self.report({"INFO"}, "Left-click a model surface to pick its material (Right-click / ESC to cancel)")
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
@@ -912,7 +912,7 @@ class FDT_OT_rebar_pick_material(bpy.types.Operator):
 
             name, _hit = _pick_material_name_from_mouse(context, event)
             if not name:
-                self.report({"WARNING"}, "ไม่พบ Material บนพื้นผิวที่คลิก")
+                self.report({"WARNING"}, "No material found on the clicked surface")
                 return {"CANCELLED"}
             slot = str(self.slot)
             picked = str(name)

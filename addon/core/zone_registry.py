@@ -318,14 +318,14 @@ def validate_token(token, scene=None, exclude_key: str | None = None) -> str | N
     """Return an error message, or None when the token may be used."""
     value = normalize_token(token)
     if not value:
-        return "Zone token ยังว่างอยู่"
+        return "Zone token is still empty"
     if len(str(token or "").strip()) > MAX_TOKEN_LEN:
-        return f"Zone token ยาวเกิน {MAX_TOKEN_LEN} ตัวอักษร"
+        return f"Zone token is longer than {MAX_TOKEN_LEN} characters"
     for zdef in load_zones(scene):
         if exclude_key is not None and zdef.key == exclude_key:
             continue
         if zdef.token.casefold() == value.casefold():
-            return f"Zone token '{value}' ถูกใช้โดย {zdef.key} แล้ว"
+            return f"Zone token '{value}' is already used by {zdef.key}"
     return None
 
 
@@ -353,7 +353,7 @@ def create_zone(token, base: str = "A", kind: str = "ID", color=None, scene=None
     rgba = tuple(float(color[i]) for i in range(4)) if color is not None else base_color(base)
     zones.append(ZoneDef(key=key, token=value, kind=kind, base=base, color=rgba, builtin=False))
     save_zones(zones, scene)
-    return True, f"สร้าง Zone '{value}' ({key}) แล้ว", key
+    return True, f"Created zone '{value}' ({key})", key
 
 
 def update_zone(key, token=None, base=None, kind=None, color=None, scene=None) -> tuple[bool, str]:
@@ -361,7 +361,7 @@ def update_zone(key, token=None, base=None, kind=None, color=None, scene=None) -
     key = normalize_key(key)
     target = next((z for z in zones if z.key == key), None)
     if target is None:
-        return False, f"ไม่พบ Zone key '{key}'"
+        return False, f"Zone key '{key}' not found"
     value = normalize_token(token) if token is not None else target.token
     error = validate_token(token if token is not None else value, scene, exclude_key=key)
     if error:
@@ -377,7 +377,7 @@ def update_zone(key, token=None, base=None, kind=None, color=None, scene=None) -
         key=target.key, token=value, kind=new_kind, base=new_base, color=new_color, builtin=target.builtin
     )
     save_zones(zones, scene)
-    return True, f"อัปเดต Zone '{value}' แล้ว"
+    return True, f"Updated zone '{value}'"
 
 
 def zone_usage(key, scene=None) -> tuple[int, int]:
@@ -408,12 +408,12 @@ def delete_zone(key, scene=None) -> tuple[bool, str]:
     key = normalize_key(key)
     target = next((z for z in zones if z.key == key), None)
     if target is None:
-        return False, f"ไม่พบ Zone key '{key}'"
+        return False, f"Zone key '{key}' not found"
     if target.builtin:
-        return False, "Zone A-Z เป็น fallback ของไฟล์เก่า ลบไม่ได้"
+        return False, "Zones A-Z are a fallback for old files and cannot be deleted"
     nc, np = zone_usage(key, scene)
     if nc or np:
-        return False, f"ลบไม่ได้ — มี cutter {nc} อัน และ piece {np} ชิ้นใช้ Zone '{target.token}' อยู่"
+        return False, f"Cannot delete — {nc} cutter(s) and {np} piece(s) are using zone '{target.token}'"
     zones.remove(target)
     save_zones(zones, scene)
-    return True, f"ลบ Zone '{target.token}' แล้ว"
+    return True, f"Deleted zone '{target.token}'"

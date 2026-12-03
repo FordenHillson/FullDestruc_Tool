@@ -964,7 +964,7 @@ if HAS_PYSIDE6:
             cb = QtWidgets.QApplication.clipboard()
             if cb is not None:
                 cb.setText(text)
-            self.lbl_status.setText("Copied Timeline + Benchmark Score! กด Ctrl+V วางส่งให้ AI ได้เลยครับ")
+            self.lbl_status.setText("Copied Timeline + Benchmark Score! Press Ctrl+V to paste and send it to the AI")
 
         def _on_copy_comparison(self) -> None:
             if self._last_comparison is None:
@@ -974,7 +974,7 @@ if HAS_PYSIDE6:
             cb = QtWidgets.QApplication.clipboard()
             if cb is not None:
                 cb.setText(text)
-            self.lbl_status.setText("Copied A/B Benchmark Comparison! กด Ctrl+V วางได้เลยครับ")
+            self.lbl_status.setText("Copied A/B Benchmark Comparison! Press Ctrl+V to paste")
 
         def _on_save_report(self) -> None:
             try:

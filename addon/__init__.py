@@ -8,14 +8,14 @@ bl_info = {
     "version": (0, 1, 0),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar (N-Panel) > FullDestruc | Alt+Shift+Q | PySide6 Window",
-    "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, and building zone workflow",
+    "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, building zone workflow, FDST naming, cleanup and batch tools",
     "category": "Object",
 }
 
 import importlib
 import sys
 
-from . import ops, preferences, props, ui
+from . import ops, preferences, props, props_fracture, props_tools, ui
 
 
 _RELOAD_ORDER = (
@@ -38,18 +38,39 @@ _RELOAD_ORDER = (
     "core.rebar_debris",
     "core.rebar_state",
     "core.rebar_overlay",
+    "core.cleanup",
+    "core.naming",
+    "core.type_visibility",
+    "core.batch_common",
+    "core.batch_integrations",
+    "core.batch_presets",
+    "core.batch_steps",
+    "core.batch_bake",
+    "core.batch",
+    "core.brick",
+    "core.fracture_seeds",
+    "core.fracture_geonodes",
+    "core.fracture",
     "core",
     "preferences",
     "props",
+    "props_tools",
+    "props_fracture",
     "ops.material_picker",
     "ops.apple_bite_ops",
     "ops.zone_ops",
     "ops.rebar_ops",
+    "ops.tools_ops",
+    "ops.batch_ops",
+    "ops.brick_ops",
+    "ops.fracture_ops",
     "ops",
     "ui.cutter_gizmo",
     "ui.wheel_menu",
     "ui.floating_menu",
     "ui.panel_rebar",
+    "ui.panel_tools",
+    "ui.panel_fracture",
     "ui.panel_n",
     "ui.qt_window",
     "ui.qt_bridge",
@@ -83,6 +104,8 @@ def register():
 
     preferences.register()
     props.register()
+    props_tools.register()
+    props_fracture.register()
     ops.register()
     ui.register()
     live_sync.register()
@@ -94,6 +117,8 @@ def unregister():
     live_sync.unregister()
     ui.unregister()
     ops.unregister()
+    props_fracture.unregister()
+    props_tools.unregister()
     props.unregister()
     preferences.unregister()
 
