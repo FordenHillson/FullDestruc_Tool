@@ -601,7 +601,8 @@ def test_d13_target_material_protects_non_concrete_parts() -> None:
     assert new_metal_verts == orig_metal_verts, "Metal frame vertices must stay 100% untouched!"
     assert any(p.material_index == inner_idx for p in obj.data.polygons), "Concrete inner faces missing!"
     total_tris = ds.count_mesh_tris(obj.data)
-    assert total_tris <= 2400, f"Expected Game-Ready tri count <= 2400, got {total_tris}"
+    cap = dmg.target_added_tris + 250
+    assert total_tris <= cap, f"Expected Game-Ready tri count <= {cap}, got {total_tris}"
 
 
 ALL_TESTS = [

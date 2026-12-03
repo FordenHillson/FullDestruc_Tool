@@ -469,6 +469,7 @@ def _analyze_concrete_mesh(bm: bmesh.types.BMesh):
         ]
         regions.append({
             "faces": reg_faces,
+            "face_indices": reg_ids,
             "area": area,
             "normal": avg_n,
             "centroid": centroid,
@@ -502,7 +503,7 @@ def _analyze_concrete_mesh(bm: bmesh.types.BMesh):
             if len(dirs) >= 3:
                 out_n = sum((f.normal.normalized() for f in v.link_faces), Vector())
                 if out_n.length > 1e-6:
-                    corners.append((v.co.copy(), out_n.normalized()))
+                    corners.append((v.co.copy(), out_n.normalized(), v.index))
                     corner_ids.add(v.index)
 
     used = set()
@@ -511,6 +512,7 @@ def _analyze_concrete_mesh(bm: bmesh.types.BMesh):
         if e.index in used:
             continue
         used.add(e.index)
+        chain_edges = [e]
 
         def _walk(se, fv):
             ce, cv = se, se.other_vert(fv)
@@ -521,6 +523,7 @@ def _analyze_concrete_mesh(bm: bmesh.types.BMesh):
                 if nxt is None:
                     break
                 used.add(nxt.index)
+                chain_edges.append(nxt)
                 ce, cv = nxt, nxt.other_vert(cv)
             return cv
 
@@ -535,6 +538,9 @@ def _analyze_concrete_mesh(bm: bmesh.types.BMesh):
             "tangent": (p1 - p0).normalized(),
             "length": (p1 - p0).length,
             "out_b": out_b,
+            "edge_indices": {ce.index for ce in chain_edges},
+            "face_indices": {f.index for ce in chain_edges for f in ce.link_faces},
+            "vert_indices": {v.index for ce in chain_edges for v in ce.verts},
         })
 
     return regions, edge_chains, corners
@@ -595,7 +601,16 @@ def resolve_budget(orig_tris: int, params: dict) -> tuple[int, float]:
     return budget, grid
 
 
-def generate_rockcut_islands(bm_orig: bmesh.types.BMesh, params: dict, seed: int, grid: float) -> list:
+def generate_rockcut_islands(
+    bm_orig: bmesh.types.BMesh,
+    params: dict,
+    seed: int,
+    grid: float,
+    *,
+    e_mask: list[bool] | None = None,
+    f_mask: list[bool] | None = None,
+    stamps: list[dict] | None = None,
+) -> list:
     """Build watertight cutter islands (local space) for the backup mesh."""
     cfg = params_to_cfg(params)
     rng = random.Random(seed)
@@ -613,20 +628,72 @@ def generate_rockcut_islands(bm_orig: bmesh.types.BMesh, params: dict, seed: int
     major_span = max(dims[1], 0.30)
     has_thin_sides = minor_span < (major_span * 0.50)
 
+    target_mode = str(params.get("target_mode", "AUTO_SHARP") or "AUTO_SHARP").upper()
+    has_e_mask = bool(e_mask and any(e_mask))
+    has_f_mask = bool(f_mask and any(f_mask))
+    tagged_edges = {i for i, fl in enumerate(e_mask or ()) if fl}
+    tagged_faces = {i for i, fl in enumerate(f_mask or ()) if fl}
+
+    cutters: list = []
+
+    # Manual Click-to-Stamp rocky craters/spalls
+    for si_st, st in enumerate(stamps or ()):
+        st_pos = Vector(st["local_pos"])
+        st_n = Vector(st["local_normal"]).normalized()
+        st_u, st_v = dc._ortho_basis(st_n)
+        st_rad = max(0.03, float(st.get("radius", 0.10)))
+        st_dep = max(0.008, float(st.get("depth", 0.03)))
+        loc_t = dc._measure_local_thickness(orig_bvh, st_pos, -st_n, max_probe=2.5)
+        st_isl = _make_broad_wall_spall_cutter(
+            st_pos, st_n, st_u, st_v, st_rad, st_rad * 0.85, st_dep,
+            seed + 2000 + int(st.get("seed", 0)) + si_st * 31,
+            local_thickness=max(loc_t, st_dep * 3.0),
+            grid_step=max(0.014, min(grid, st_rad * 0.28)),
+        )
+        if st_isl:
+            cutters.append(st_isl)
+
+    if target_mode == "STAMPS_ONLY":
+        return cutters
+
     regions, edge_chains, corners = _analyze_concrete_mesh(bm_orig)
+
+    # Apply Selected Mask filtering when target_mode == TAGGED_ONLY
+    edge_only_mask = False
+    if target_mode == "TAGGED_ONLY" and (has_e_mask or has_f_mask):
+        tagged_verts = set()
+        if has_e_mask:
+            bm_orig.edges.ensure_lookup_table()
+            for ei in tagged_edges:
+                if ei < len(bm_orig.edges):
+                    tagged_verts.update(v.index for v in bm_orig.edges[ei].verts)
+        if has_f_mask:
+            bm_orig.faces.ensure_lookup_table()
+            for fi in tagged_faces:
+                if fi < len(bm_orig.faces):
+                    tagged_verts.update(v.index for v in bm_orig.faces[fi].verts)
+
+        edge_chains = [
+            ec for ec in edge_chains
+            if (ec["edge_indices"] & tagged_edges) or (ec["face_indices"] & tagged_faces)
+        ]
+        corners = [c for c in corners if c[2] in tagged_verts]
+        if has_f_mask:
+            regions = [r for r in regions if r["face_indices"] & tagged_faces]
+        else:
+            edge_only_mask = True
+
     regions_sorted = sorted(regions, key=lambda r: r["area"], reverse=True)
     major_n = regions_sorted[0]["normal"] if regions_sorted else Vector((0.0, 0.0, 1.0))
 
     def _is_floor(r):
         return r["normal"].z < -0.82 and r["centroid"].z < min_z + 0.05
 
-    cutters: list = []
-
-    if cfg["side_frac"] > 0.0 and has_thin_sides:
+    if cfg["side_frac"] > 0.0 and has_thin_sides and not edge_only_mask:
         thin_sides = [r for r in regions if abs(r["normal"].dot(major_n)) < 0.35 and r["area"] >= 0.05 and not _is_floor(r)]
         rng.shuffle(thin_sides)
-        n_break = max(1, min(len(thin_sides), int(round(len(thin_sides) * cfg["side_frac"]))))
-        max_area = regions_sorted[0]["area"]
+        n_break = max(1, min(len(thin_sides), int(round(len(thin_sides) * cfg["side_frac"])))) if thin_sides else 0
+        max_area = regions_sorted[0]["area"] if regions_sorted else 0.0
         spall_targets = [r for r in regions_sorted if r["area"] >= max_area * 0.70 and not _is_floor(r)] if cfg["spall_on"] else []
 
         for si, sr in enumerate(thin_sides[:n_break]):
@@ -673,29 +740,29 @@ def generate_rockcut_islands(bm_orig: bmesh.types.BMesh, params: dict, seed: int
                     )
                     if sh:
                         cutters.append(sh)
-    elif cfg["side_frac"] > 0.0:
+    elif cfg["side_frac"] > 0.0 and edge_chains:
         rng.shuffle(edge_chains)
-        n_break = max(2, int(round(len(edge_chains) * cfg["side_frac"])))
+        n_break = len(edge_chains) if edge_only_mask else max(2, int(round(len(edge_chains) * cfg["side_frac"])))
         for ei, ec in enumerate(edge_chains[:n_break]):
             seg_len = ec["length"]
-            if seg_len < 0.25:
+            if seg_len < 0.12:
                 continue
-            is_partial = rng.random() < 0.65
-            sub_len = seg_len * rng.uniform(0.45, 0.78) if is_partial else seg_len * 0.92
-            mid = (ec["p0"] + ec["p1"]) * 0.5 + ec["tangent"] * rng.uniform(-0.12, 0.12) * seg_len
+            is_partial = (not edge_only_mask) and rng.random() < 0.65
+            sub_len = seg_len * rng.uniform(0.45, 0.78) if is_partial else seg_len * 0.90
+            mid = (ec["p0"] + ec["p1"]) * 0.5 + ec["tangent"] * (rng.uniform(-0.12, 0.12) * seg_len if is_partial else 0.0)
             n_out = ec["out_b"]
             isl = _make_broken_edge_slab_cutter(
                 mid, ec["tangent"], n_out.cross(ec["tangent"]).normalized(), n_out,
-                len_u=sub_len, len_v=min(0.28, major_span * 0.30),
+                len_u=sub_len, len_v=min(0.24, major_span * 0.28),
                 macro_depth=min(cfg["edge_depth"] * rng.uniform(0.85, 1.30), major_span * 0.18),
-                edge_flare=cfg["edge_flare"] * 0.7, seed=seed + ei * 67, partial=is_partial, grid_step=grid,
+                edge_flare=cfg["edge_flare"] * 0.65, seed=seed + ei * 67, partial=is_partial, grid_step=grid,
             )
             if isl:
                 cutters.append(isl)
 
-    if cfg["corner_prob"] > 0.0:
+    if cfg["corner_prob"] > 0.0 and corners:
         rng.shuffle(corners)
-        for ci, (co, out_n) in enumerate(c for c in corners if not (c[0].z < min_z + 0.05 and c[1].z < -0.2)):
+        for ci, (co, out_n, _vid) in enumerate(c for c in corners if not (c[0].z < min_z + 0.05 and c[1].z < -0.2)):
             if rng.random() > cfg["corner_prob"]:
                 continue
             n_bias = (out_n - major_n * (out_n.dot(major_n) * 0.65)).normalized()
@@ -705,8 +772,8 @@ def generate_rockcut_islands(bm_orig: bmesh.types.BMesh, params: dict, seed: int
             if isl:
                 cutters.append(isl)
 
-    if cfg["wall_spalls"] > 0:
-        for fi, reg in enumerate([r for r in regions_sorted if r["area"] >= 1.50 and not _is_floor(r)][:2]):
+    if cfg["wall_spalls"] > 0 and not edge_only_mask:
+        for fi, reg in enumerate([r for r in regions_sorted if r["area"] >= 0.45 and not _is_floor(r)][:2]):
             u, v, n = reg["u"], reg["v"], reg["normal"]
             u_min, u_max = reg["u_span"]
             v_min, v_max = reg["v_span"]
@@ -714,10 +781,10 @@ def generate_rockcut_islands(bm_orig: bmesh.types.BMesh, params: dict, seed: int
             quads = [(-1, 1), (1, -1)] if rng.random() < 0.5 else [(1, 1), (-1, -1)]
             placed = []
             for sp_i in range(cfg["wall_spalls"]):
-                ru = rng.uniform(0.28, 0.42) * min(1.0, u_len * 0.36)
+                ru = rng.uniform(0.22, 0.36) * min(1.0, u_len * 0.36)
                 rv = ru * rng.uniform(0.60, 0.90)
-                margin = max(ru, rv) * 0.85 + 0.12
-                if u_len < margin * 2.1 or v_len < margin * 2.1:
+                margin = max(ru, rv) * 0.80 + 0.08
+                if u_len < margin * 2.05 or v_len < margin * 2.05:
                     continue
                 qu, qv = quads[sp_i % 2]
                 u_mid, v_mid = (u_min + u_max) * 0.5, (v_min + v_max) * 0.5
@@ -833,17 +900,77 @@ def apply_rockcut_damage(
     params: dict,
     seed: int,
     inner_mat: bpy.types.Material | None,
+    *,
+    target_mat: bpy.types.Material | None = None,
+    stamps: list[dict] | None = None,
 ) -> bool:
     """Evaluate rock-cut damage of ``orig_obj`` (backup) into ``target_obj``. Returns success."""
     orig_mesh = orig_obj.data
     orig_tris = sum(max(0, len(p.vertices) - 2) for p in orig_mesh.polygons)
     budget, grid = resolve_budget(orig_tris, params)
 
+    e_mask, f_mask = dc._read_mask_flags(orig_mesh)
+    allowed_mats = dc._matching_material_indices(orig_mesh, target_mat)
+
+    # Split out non-matching material faces (e.g. metal doorframes) so they remain 100% untouched
+    protected_mesh: bpy.types.Mesh | None = None
+    work_orig_mesh: bpy.types.Mesh = orig_mesh
+    owns_work_orig = False
+    if allowed_mats is not None:
+        if not allowed_mats:
+            # No concrete faces match target_mat -> preserve backup unchanged
+            clean = orig_mesh.copy()
+            old = target_obj.data
+            target_obj.data = clean
+            if old is not None and old.users == 0:
+                name = old.name
+                bpy.data.meshes.remove(old)
+                clean.name = name
+            return True
+        has_protected = any(p.material_index not in allowed_mats for p in orig_mesh.polygons)
+        if has_protected:
+            bm_c = bmesh.new()
+            bm_c.from_mesh(orig_mesh)
+            drop_c = [f for f in bm_c.faces if f.material_index not in allowed_mats]
+            if drop_c:
+                bmesh.ops.delete(bm_c, geom=drop_c, context="FACES")
+                loose_c = [v for v in bm_c.verts if not v.link_faces]
+                if loose_c:
+                    bmesh.ops.delete(bm_c, geom=loose_c, context="VERTS")
+            work_orig_mesh = bpy.data.meshes.new("__fdt_rc_concrete_only")
+            for m in orig_mesh.materials:
+                work_orig_mesh.materials.append(m)
+            bm_c.to_mesh(work_orig_mesh)
+            bm_c.free()
+            owns_work_orig = True
+            # Mask indices belong to orig_mesh; clear masks if split changed face indices
+            e_mask, f_mask = None, None
+
+            bm_p = bmesh.new()
+            bm_p.from_mesh(orig_mesh)
+            drop_p = [f for f in bm_p.faces if f.material_index in allowed_mats]
+            if drop_p:
+                bmesh.ops.delete(bm_p, geom=drop_p, context="FACES")
+                loose_p = [v for v in bm_p.verts if not v.link_faces]
+                if loose_p:
+                    bmesh.ops.delete(bm_p, geom=loose_p, context="VERTS")
+            protected_mesh = bpy.data.meshes.new("__fdt_rc_protected")
+            for m in orig_mesh.materials:
+                protected_mesh.materials.append(m)
+            bm_p.to_mesh(protected_mesh)
+            bm_p.free()
+
     bm_orig = bmesh.new()
-    bm_orig.from_mesh(orig_mesh)
-    islands = generate_rockcut_islands(bm_orig, params, seed, grid)
+    bm_orig.from_mesh(work_orig_mesh)
+    islands = generate_rockcut_islands(
+        bm_orig, params, seed, grid, e_mask=e_mask, f_mask=f_mask, stamps=stamps
+    )
     bm_orig.free()
     if not islands:
+        if owns_work_orig and work_orig_mesh.users == 0:
+            bpy.data.meshes.remove(work_orig_mesh)
+        if protected_mesh is not None and protected_mesh.users == 0:
+            bpy.data.meshes.remove(protected_mesh)
         return False
 
     if inner_mat is None:
@@ -854,7 +981,7 @@ def apply_rockcut_damage(
     temp_meshes: list[bpy.types.Mesh] = []
     temp_objs: list[bpy.types.Object] = []
     try:
-        src_mesh = orig_mesh.copy()
+        src_mesh = work_orig_mesh.copy()
         if inner_mat.name not in [m.name for m in src_mesh.materials if m is not None]:
             src_mesh.materials.append(inner_mat)
         src_obj = bpy.data.objects.new("__fdt_rockcut_src", src_mesh)
@@ -901,6 +1028,10 @@ def apply_rockcut_damage(
 
     mesh = target_obj.data
     if len(mesh.polygons) == 0:
+        if owns_work_orig and work_orig_mesh.users == 0:
+            bpy.data.meshes.remove(work_orig_mesh)
+        if protected_mesh is not None and protected_mesh.users == 0:
+            bpy.data.meshes.remove(protected_mesh)
         return False
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -911,9 +1042,40 @@ def apply_rockcut_damage(
 
     _decimate_to_budget(context, target_obj, budget)
     mesh = target_obj.data
-    _clamp_to_original_envelope(mesh, orig_mesh)
+    _clamp_to_original_envelope(mesh, work_orig_mesh)
     inner_idx = next((i for i, m in enumerate(mesh.materials) if m == inner_mat), -1)
     _finalize_shading(mesh, inner_idx)
+
+    # Merge back protected non-concrete geometry bit-exact untouched (remapping material slots)
+    if protected_mesh is not None:
+        mat_remap: dict[int, int] = {}
+        existing_mats = list(mesh.materials)
+        for p_idx, p_mat in enumerate(protected_mesh.materials):
+            if p_mat in existing_mats:
+                mat_remap[p_idx] = existing_mats.index(p_mat)
+            else:
+                mat_remap[p_idx] = len(existing_mats)
+                mesh.materials.append(p_mat)
+                existing_mats.append(p_mat)
+        bm_p2 = bmesh.new()
+        bm_p2.from_mesh(protected_mesh)
+        orig_layer = bm_p2.faces.layers.float.get("fdt_orig") or bm_p2.faces.layers.float.new("fdt_orig")
+        for f in bm_p2.faces:
+            f.material_index = mat_remap.get(f.material_index, f.material_index)
+            f[orig_layer] = 1.0
+        bm_p2.to_mesh(protected_mesh)
+        bm_p2.free()
+
+        bm_merge = bmesh.new()
+        bm_merge.from_mesh(mesh)
+        bm_merge.from_mesh(protected_mesh)
+        bm_merge.to_mesh(mesh)
+        bm_merge.free()
+        mesh.update()
+        if protected_mesh.users == 0:
+            bpy.data.meshes.remove(protected_mesh)
+    if owns_work_orig and work_orig_mesh.users == 0:
+        bpy.data.meshes.remove(work_orig_mesh)
     return True
 
 
