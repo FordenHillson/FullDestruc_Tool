@@ -129,7 +129,7 @@ def settings_to_params(settings) -> dict:
         "texture_size": float(getattr(settings, "texture_size", 1024.0)),
         "apply_weighted_normal": bool(getattr(settings, "apply_weighted_normal", True)),
         "keep_original_backup": bool(getattr(settings, "keep_original_backup", False)),
-        "solver": str(getattr(settings, "solver", "DIRECT") or "DIRECT"),
+        "solver": str(getattr(settings, "solver", "ROCKCUT") or "ROCKCUT"),
         "target_material": tgt_mat.name if tgt_mat is not None else "",
         "inner_material": mat.name if mat is not None else "",
     }
@@ -408,15 +408,16 @@ class FDT_DamageSettings(bpy.types.PropertyGroup):
     )
     solver: EnumProperty(
         name="Fracture Engine",
-        description="Direct Noise Fracture engine (legacy boolean identifiers preserved for scene compatibility)",
+        description="Concrete fracture engine (legacy boolean identifiers preserved for scene compatibility)",
         items=[
+            ("ROCKCUT", "Rock-Cut", "Rocky heightfield cutters via Rust Boolean: full-thickness edge shear, corner chunks & face delamination"),
             ("DIRECT", "Direct Noise", "Fast BMesh Direct Noise Edge/Corner Fracture + Voronoi Surface Peel (Zero Booleans)"),
             ("RUST", "Direct Noise (Compat)", "Mapped to Direct Noise Fracture"),
             ("MANIFOLD", "Direct Noise (Manifold)", "Mapped to Direct Noise Fracture"),
             ("EXACT", "Direct Noise (Exact)", "Mapped to Direct Noise Fracture"),
             ("FLOAT", "Direct Noise (Float)", "Mapped to Direct Noise Fracture"),
         ],
-        default="DIRECT",
+        default="ROCKCUT",
         update=_on_damage_meta_changed,
     )
 

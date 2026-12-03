@@ -618,3 +618,58 @@ ALL_TESTS = [
     test_d12_preset_preserved_on_seed_and_baked_ui_state,
     test_d13_target_material_protects_non_concrete_parts,
 ]
+
+
+def test_d14_rockcut_budget_tiers_single_solid_no_punch_through() -> None:
+    """Rock-Cut: Detail tier + Max +Tris drive the budget; thin wall stays one solid, no punch-through."""
+    import bmesh as _bm
+    from FullDestruc_Tool.core import damage_rockcut as drc
+    from FullDestruc_Tool.core import damage_state as _ds
+
+    results = {}
+    for tier, added in (("LOW", 1300), ("HIGH", 6800)):
+        bm = _bm.new()
+        _bm.ops.create_cube(bm, size=1.0)
+        _bm.ops.scale(bm, verts=bm.verts, vec=(2.0, 0.18, 1.8))
+        _bm.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=3, use_grid_fill=True)
+        _bm.ops.triangulate(bm, faces=list(bm.faces))
+        me = bpy.data.meshes.new(f"RC_{tier}")
+        bm.to_mesh(me)
+        bm.free()
+        tgt = bpy.data.objects.new(f"RC_{tier}", me)
+        bak = bpy.data.objects.new(f"RC_{tier}_bak", me.copy())
+        bpy.context.scene.collection.objects.link(tgt)
+        bpy.context.scene.collection.objects.link(bak)
+        params = _ds.normalize_params({"preset": "HEAVY", "detail_level": tier, "target_added_tris": added,
+                                       "solver": "ROCKCUT", "edge_coverage": 0.6, "spall_density": 0.4})
+        assert drc.apply_rockcut_damage(bpy.context, tgt, bak, params, 88, None), f"{tier}: rockcut failed"
+        tris = _ds.count_mesh_tris(tgt.data)
+        orig = _ds.count_mesh_tris(bak.data)
+        assert tris <= orig + added + 8, f"{tier}: {tris} tris exceeds budget {orig + added}"
+        bm2 = _bm.new()
+        bm2.from_mesh(tgt.data)
+        seen, comps = set(), 0
+        for f in bm2.faces:
+            if f.index in seen:
+                continue
+            comps += 1
+            stack = [f]
+            seen.add(f.index)
+            while stack:
+                cf = stack.pop()
+                for e in cf.edges:
+                    for nf in e.link_faces:
+                        if nf.index not in seen:
+                            seen.add(nf.index)
+                            stack.append(nf)
+        ys = [v.co.y for v in bm2.verts]
+        bm2.free()
+        assert comps == 1, f"{tier}: {comps} components"
+        assert min(ys) >= -0.0905 and max(ys) <= 0.0905, f"{tier}: punch-through/bulge y=({min(ys)}, {max(ys)})"
+        inner = [m for m in tgt.data.materials if m and m.name == drc.INNER_MAT_NAME]
+        assert inner, f"{tier}: PBR inner concrete material not assigned"
+        results[tier] = tris
+    assert results["HIGH"] > results["LOW"] * 2, f"tier budgets not distinct: {results}"
+
+
+ALL_TESTS.append(test_d14_rockcut_budget_tiers_single_solid_no_punch_through)

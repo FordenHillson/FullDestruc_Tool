@@ -146,6 +146,31 @@ def evaluate_damage_entry(
             inner_mat_idx = len(desired_mats)
             desired_mats.append(inner_mat)
 
+    use_rockcut = (
+        params.get("solver") == "ROCKCUT"
+        and params.get("target_mode", "AUTO_SHARP") == "AUTO_SHARP"
+        and not local_stamps
+        and target_mat is None
+    )
+    if use_rockcut:
+        from . import damage_rockcut as drc
+
+        try:
+            ok = drc.apply_rockcut_damage(context, target_obj, orig_obj, params, eff_seed, inner_mat)
+        except Exception as exc:  # fall back to Direct Noise on any boolean failure
+            print(f"[FDT] Rock-Cut failed ({exc}); falling back to Direct Noise")
+            ok = False
+        if ok:
+            cur_tris = ds.count_mesh_tris(target_obj.data)
+            entry["cur_tris"] = cur_tris
+            return DamageEvalResult(
+                ok=True,
+                orig_tris=orig_tris,
+                cur_tris=cur_tris,
+                solver_used="ROCKCUT",
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
     out_mesh = dc.apply_direct_concrete_damage(
         orig_mesh,
         target_obj.matrix_world,

@@ -42,7 +42,7 @@ BACKUP_PREFIX = "_FDT_DmgOrig_"
 STAMP_TYPES = ("CRATER", "CHIP", "CRACK")
 DETAIL_LEVELS = ("LOW", "MEDIUM", "HIGH")
 TARGET_MODES = ("AUTO_SHARP", "TAGGED_ONLY", "STAMPS_ONLY")
-SOLVER_TYPES = ("DIRECT", "RUST", "MANIFOLD", "EXACT", "FLOAT")
+SOLVER_TYPES = ("ROCKCUT", "DIRECT", "RUST", "MANIFOLD", "EXACT", "FLOAT")
 
 # Metres / normalized factors for internal core evaluation
 CONCRETE_PRESETS: dict[str, dict] = {
@@ -146,7 +146,7 @@ def default_params() -> dict:
         "texture_size": 1024.0,
         "apply_weighted_normal": True,
         "keep_original_backup": False,
-        "solver": "DIRECT",
+        "solver": "ROCKCUT",
         "target_material": "",
         "inner_material": "",
     }
