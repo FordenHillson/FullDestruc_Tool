@@ -565,7 +565,6 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
     # UI Section toggles
     ui_show_full_dst: BoolProperty(name="Full dst", default=True)
     ui_show_cleanup: BoolProperty(name="Cleanup", default=False)
-    ui_show_batch: BoolProperty(name="Batch", default=False)
 
     # Zen UV-style tool rail: which tool's detail is shown on the right.
     ui_active_tool: EnumProperty(
@@ -575,11 +574,10 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
             ("APPLE_BITE", "Apple Bite", "Cut surfaces and assign zones", "MOD_BOOLEAN", 0),
             ("REBAR", "Rebar", "Embed rebars protruding from concrete surfaces", "MOD_CURVE", 1),
             ("CLEANUP", "Cleanup", "Manage materials and finish the asset", "BRUSH_DATA", 2),
-            ("BATCH", "Batch", "Run multiple pipeline steps in one pass", "MOD_ARRAY", 3),
-            ("NAMING", "Naming", "Set ID/VIS names, validate names, merge pieces and filter visibility", "SORTALPHA", 4),
-            ("BRICK", "Brick", "Generate bricks with Bricks_Node", "MOD_BUILD", 5),
-            ("FRACTURE", "Fracture", "Break into pieces with Cell Fracture + Roughness", "MOD_EXPLODE", 6),
-            ("DAMAGE", "Damage", "Add game-ready concrete edge chipping, corner breaks, spalling and cracks", "MOD_DECIM", 7),
+            ("NAMING", "Naming", "Set ID/VIS names, validate names, merge pieces and filter visibility", "SORTALPHA", 3),
+            ("BRICK", "Brick", "Generate bricks with Bricks_Node", "MOD_BUILD", 4),
+            ("FRACTURE", "Fracture", "Break into pieces with Cell Fracture + Roughness", "MOD_EXPLODE", 5),
+            ("DAMAGE", "Damage", "Add game-ready concrete edge chipping, corner breaks, spalling and cracks", "MOD_DECIM", 6),
         ],
         default="APPLE_BITE",
     )

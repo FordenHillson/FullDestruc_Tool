@@ -1,7 +1,7 @@
 """Cleanup tools (Phase 4) — ported from Red Panda ``Addon_CleanUp_and_validate``.
 
-Zero UI code. Every function takes explicit objects so the N-Panel, Batch
-pipeline and headless tests share one implementation.
+Zero UI code. Every function takes explicit objects so the N-Panel and
+headless tests share one implementation.
 
 Tools:
 1. **Find Texture** — index the SVN folder *once* (case-insensitive file name →

@@ -12,7 +12,6 @@ from . import icons
 from .panel_damage import draw_damage as draw_damage_section
 from .panel_rebar import draw as draw_rebar_section
 from .panel_fracture import draw_fracture as draw_fracture_section
-from .panel_tools import draw_batch as draw_batch_section
 from .panel_tools import draw_brick as draw_brick_section
 from .panel_tools import draw_cleanup as draw_cleanup_section
 from .panel_tools import draw_naming as draw_naming_section
@@ -27,7 +26,6 @@ _TOOL_TABS: tuple[tuple[str, str, str], ...] = (
     ("REBAR", "tool_rebar", "MOD_CURVE"),
     ("NAMING", "rename_pen", "SORTALPHA"),
     ("CLEANUP", "tool_cleanup", "BRUSH_DATA"),
-    ("BATCH", "tool_batch", "MOD_ARRAY"),
 )
 
 
@@ -294,7 +292,6 @@ class FDT_OT_set_active_tool(bpy.types.Operator):
             ("REBAR", "Rebar", "Concrete Rebars"),
             ("NAMING", "Naming", "Set Name ID / Validate Name / Merge / Type View"),
             ("CLEANUP", "Cleanup", "Cleanup tools"),
-            ("BATCH", "Batch", "Batch pipeline"),
         ],
         default="APPLE_BITE",
     )
@@ -466,6 +463,8 @@ class FDT_PT_main_panel(bpy.types.Panel):
             op.tool = tool_id
 
         active = settings.ui_active_tool
+        if active not in {tab[0] for tab in _TOOL_TABS}:
+            active = "APPLE_BITE"
         if active == "APPLE_BITE":
             # Slim 2-icon header: Title + status | [❐ Window] [⚙ Engine/Settings]
             hdr = detail.row(align=True)
@@ -517,11 +516,6 @@ class FDT_PT_main_panel(bpy.types.Panel):
             hdr = detail.row(align=True)
             hdr.label(text="Cleanup", **icons.icon_kw("tool_cleanup", "BRUSH_DATA"))
             draw_cleanup_section(detail, context)
-
-        elif active == "BATCH":
-            hdr = detail.row(align=True)
-            hdr.label(text="Batch", **icons.icon_kw("tool_batch", "MOD_ARRAY"))
-            draw_batch_section(detail, context)
 
     def _draw_step1_idle(self, layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         info = apple_bite.detect_step1_action(context)
