@@ -72,7 +72,7 @@ flowchart LR
 | **View / Rebar / Grid** | Sky Cyan | `#38BDF8` | แท็บ `Rebar`, `View Mode`, `Zone Grid`, `Click Place`, `Re-edit` |
 | **Cleanup / Material** | Teal | `#14B8A6` | แท็บ `Cleanup`, `Eyedropper`, `Fill Cap`, `Output` |
 | **Alert / Danger** | Soft Red | `#EF4444` | `! Mat!`, `Cancel & Restore`, `Delete`, `Reset to Original` |
-| **Neutral / Utility** | Cool Slate | `#94A3B8` | `Pause`, `Settings`, `Window`, `Layers`, `Batch` |
+| **Neutral / Utility** | Cool Slate | `#94A3B8` | `Pause`, `Settings`, `Window`, `Layers` |
 
 ---
 
