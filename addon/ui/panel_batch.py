@@ -74,6 +74,8 @@ def _draw_prep(layout: bpy.types.UILayout, context: bpy.types.Context, props) ->
     box.separator(factor=0.3)
     row_gm = box.row(align=True)
     row_gm.prop(prep, "pre_gamemat", text="Pre-game MAT")
+    op_pick_prep = row_gm.operator("fdt.batch_gamemat_picker", text="", icon="VIEWZOOM")
+    op_pick_prep.target = "PREP"
     row_gm.operator("fdt.batch_assign_pre_gamemat", text="Assign", icon="MATERIAL")
 
     # Size Inspector + temporary GPU overlay (never edits Object.color)
@@ -228,7 +230,10 @@ def _draw_steps(layout: bpy.types.UILayout, context: bpy.types.Context, props) -
         box.prop(props.gen_convex, "convex_mode", text="Mode")
         box.prop(props.gen_convex, "use_gamemat", text="Use Game MAT")
         if props.gen_convex.use_gamemat:
-            box.prop(props.gen_convex, "gamemat", text="Game MAT")
+            row_cvx_mat = box.row(align=True)
+            row_cvx_mat.prop(props.gen_convex, "gamemat", text="Game MAT")
+            op_pick_cvx = row_cvx_mat.operator("fdt.batch_gamemat_picker", text="", icon="VIEWZOOM")
+            op_pick_cvx.target = "CONVEX"
         box.prop(props.gen_convex, "use_layer_preset", text="Usage Layer Preset")
 
     # S5 LOD

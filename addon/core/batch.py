@@ -33,7 +33,7 @@ from .batch_registry import (  # noqa: F401
     step_enabled,
 )
 
-TICK_INTERVAL = 0.01
+TICK_INTERVAL = 0.06
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +124,13 @@ def _restore_context(context, snapshot: dict | None) -> None:
 
 
 def _tag_redraw(context) -> None:
+    import sys
+
+    gpu_host_mod = sys.modules.get(f"{__package__.rsplit('.', 1)[0]}.ui.gpu_ui.host")
+    if gpu_host_mod is not None and hasattr(gpu_host_mod, "get_active_host"):
+        host = gpu_host_mod.get_active_host()
+        if host is not None:
+            host.mark_dirty()
     window_manager = getattr(context, "window_manager", None)
     if window_manager is None:
         window_manager = getattr(bpy.context, "window_manager", None)
@@ -174,6 +181,7 @@ class BatchRunner:
         self._aborted = False
         self._fatal_error = ""
         self._queue: list[StepDef] = []
+        self._async_step_session = None
         self._snapshot: dict | None = None
         self._preflight: list[PreflightCheck] = []
         self._start_time = 0.0
@@ -232,6 +240,11 @@ class BatchRunner:
             progress_cb=self._on_progress,
         )
         self._queue = list(steps)
+        props.progress_total = len(steps)
+        props.progress_current = 0
+        props.progress_step = steps[0].step_id
+        props.progress_label = f"Starting {steps[0].label}..."
+        _tag_redraw(self.context)
 
     def _finalize_blocked(self, message: str) -> None:
         self.report = BatchReport(
@@ -247,11 +260,41 @@ class BatchRunner:
         if self.finished:
             return None
         try:
+            # Continue an in-flight non-blocking step (e.g., S7 Native Async OBJECT_BAKE job)
+            if self._async_step_session is not None:
+                res = self._async_step_session.tick()
+                if res is None:
+                    _tag_redraw(self.context)
+                    return TICK_INTERVAL
+                self._async_step_session = None
+                try:
+                    ensure_object_mode(self.context)
+                except Exception as exc:
+                    print(f"[FDT Batch] Could not return to Object Mode: {exc}")
+                self.state.append(res)
+                if res.status == STATUS_FAILED and self.state.abort_on_error:
+                    self._aborted = True
+                if not self._queue or self._aborted or self.state.cancelled:
+                    self._finalize()
+                    return None
+                return TICK_INTERVAL
+
             if self.state is None or self.state.cancelled or self._aborted or not self._queue:
                 self._finalize()
                 return None
             step = self._queue.pop(0)
-            result = self._execute_step(step)
+            if step.step_id == "s07" and not bpy.app.background and self.props.bake_mlod.step_bake:
+                from . import batch_bake
+
+                self._async_step_session = batch_bake.AsyncBakeSession(self.context, self.props, self.state)
+                res = self._async_step_session.tick()
+                if res is None:
+                    _tag_redraw(self.context)
+                    return TICK_INTERVAL
+                self._async_step_session = None
+                result = res
+            else:
+                result = self._execute_step(step)
             self.state.append(result)
             if result.status == STATUS_FAILED and self.state.abort_on_error:
                 self._aborted = True
@@ -386,7 +429,7 @@ def start_async(
         return runner
     try:
         if not bpy.app.timers.is_registered(_timer_tick):
-            bpy.app.timers.register(_timer_tick, first_interval=0.0)
+            bpy.app.timers.register(_timer_tick, first_interval=TICK_INTERVAL)
     except Exception as exc:
         runner._fatal_error = f"Could not register timer: {exc}"
         runner._finalize()

@@ -6,7 +6,9 @@ from . import (
     cutter_gizmo,
     debug_window,
     floating_menu,
+    gpu_gamemat_modal,
     icons,
+    panel_gpu_demo,
     panel_n,
     qt_bridge,
     viewport_hud,
@@ -23,6 +25,8 @@ def register():
     batch_size_overlay.register()
     batch_result_window.register()
     panel_n.register()
+    gpu_gamemat_modal.register()
+    panel_gpu_demo.register()
     qt_bridge.register()
     debug_window.register()
 
@@ -30,6 +34,8 @@ def register():
 def unregister():
     debug_window.unregister()
     qt_bridge.unregister()
+    panel_gpu_demo.unregister()
+    gpu_gamemat_modal.unregister()
     panel_n.unregister()
     batch_result_window.unregister()
     batch_size_overlay.unregister()

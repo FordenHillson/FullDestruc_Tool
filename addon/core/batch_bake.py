@@ -324,7 +324,16 @@ def _activate_bake_node(targets: list, img, label: str) -> None:
             nodes.active = target
 
 
-def _bake_pass(context, targets: list, img, label: str, pass_type: str, pass_filter: set[str] | None) -> None:
+def _bake_pass(
+    context,
+    targets: list,
+    img,
+    label: str,
+    pass_type: str,
+    pass_filter: set[str] | None,
+    *,
+    async_job: bool = False,
+) -> None:
     _activate_bake_node(targets, img, label)
     for obj in context.view_layer.objects:
         obj.select_set(False)
@@ -344,7 +353,10 @@ def _bake_pass(context, targets: list, img, label: str, pass_type: str, pass_fil
         }
         if pass_filter is not None:
             kwargs["pass_filter"] = pass_filter
-        bpy.ops.object.bake(**kwargs)
+        if async_job:
+            bpy.ops.object.bake("INVOKE_DEFAULT", **kwargs)
+        else:
+            bpy.ops.object.bake(**kwargs)
 
 
 def build_basic_bcr_material(mat_name: str, bcr_img):
@@ -524,6 +536,205 @@ def bake_mlod(
                     if prev_uv_idx < len(obj.data.uv_layers) and not p.step_remove_uv3:
                         obj.data.uv_layers.active_index = prev_uv_idx
     return result
+
+
+class AsyncBakeSession:
+    """True non-blocking S7 Bake MLOD runner using an isolated headless Blender subprocess.
+
+    Main Blender stays 100% responsive (60fps UI & Spinner) while Cycles bakes in a
+    child process; ``Cancel Batch`` terminates the worker immediately.
+    """
+
+    def __init__(self, context, props, state=None) -> None:
+        self.context = context
+        self.props = props
+        self.state = state
+        self.phase = "PREPARE"
+        self.result = StepResult("s07", S07_LABEL)
+        self.uv_name = _bake_uv_name(props)
+        self.uv_channel = int(props.bake_mlod.uv_channel_index)
+        self.targets: list = []
+        self.out_dir = ""
+        self.tex_base = ""
+        self.mat_name = ""
+        self._tmp_dir = ""
+        self._result_json = ""
+        self._proc = None
+
+    def _cleanup(self) -> None:
+        import shutil
+
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+            except OSError as exc:
+                print(f"[FDT Bake Worker] terminate failed: {exc}")
+        self._proc = None
+        if self._tmp_dir and os.path.isdir(self._tmp_dir):
+            shutil.rmtree(self._tmp_dir, ignore_errors=True)
+        self._tmp_dir = ""
+
+    def _apply_worker_uvs(self, uv_files: dict) -> None:
+        import numpy as np
+
+        for obj in self.targets:
+            if not is_alive(obj) or obj.type != "MESH":
+                continue
+            uv_path = uv_files.get(obj.name)
+            if not uv_path or not os.path.isfile(uv_path):
+                continue
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
+            layer = ensure_bake_uv_layer(obj, self.uv_name, self.uv_channel)
+            arr = np.load(uv_path)
+            if len(arr) == len(layer.data) * 2:
+                layer.data.foreach_set("uv", arr)
+
+    def tick(self) -> StepResult | None:
+        """Advance one non-blocking tick. Returns ``None`` while worker runs, else ``StepResult``."""
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        p = self.props.bake_mlod
+        try:
+            if self.state is not None and self.state.cancelled:
+                self._cleanup()
+                self.result.info("Bake cancelled by user", status=STATUS_SUCCESS)
+                return self.result
+
+            if self.phase == "PREPARE":
+                self.out_dir = resolve_bake_output_dir(self.props)
+                batch_geometry.ensure_object_mode(self.context)
+                self.targets = collect_bake_targets(self.context, self.state)
+                if not self.targets:
+                    self.result.step_error = "No object with a _LOD suffix found for S7 Bake MLOD"
+                    return self.result
+                if self.state is not None:
+                    self.state.begin_step("s07", S07_LABEL, len(self.targets))
+                self.props.progress_label = "S7 Bake MLOD · Launching Worker..."
+                self.phase = "SPAWN"
+                return None  # Yield 1 tick so UI highlights S7 + spins before spawning
+
+            if self.phase == "SPAWN":
+                self.tex_base, self.mat_name = mlod_names(self.props, self.targets[0])
+
+                self._tmp_dir = tempfile.mkdtemp(prefix="fdt_bake_")
+                tmp_blend = os.path.join(self._tmp_dir, "bake_targets.blend")
+                payload_json = os.path.join(self._tmp_dir, "payload.json")
+                self._result_json = os.path.join(self._tmp_dir, "result.json")
+
+                bpy.data.libraries.write(
+                    tmp_blend,
+                    set(self.targets),
+                    path_remap="ABSOLUTE",
+                    compress=False,
+                )
+
+                addon_root = Path(__file__).resolve().parents[1]
+                payload = {
+                    "addon_parent_dir": str(addon_root.parent),
+                    "addon_pkg": addon_root.name,
+                    "tmp_blend": tmp_blend,
+                    "tmp_dir": self._tmp_dir,
+                    "target_names": [o.name for o in self.targets if is_alive(o)],
+                    "out_dir": self.out_dir,
+                    "tex_base": self.tex_base,
+                    "mat_name": self.mat_name,
+                    "uv_name": self.uv_name,
+                    "uv_channel": self.uv_channel,
+                    "uv_margin": float(p.uv_margin),
+                    "resolution": int(p.resolution),
+                    "step_uv_unwrap": bool(p.step_uv_unwrap),
+                    "step_uv_create": bool(p.step_uv_create),
+                    "step_save": bool(p.step_save),
+                    "step_merge": bool(p.step_merge),
+                    "result_json": self._result_json,
+                }
+                with open(payload_json, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2)
+
+                worker_script = str(Path(__file__).resolve().with_name("batch_bake_worker.py"))
+                cmd = [
+                    bpy.app.binary_path,
+                    "--factory-startup",
+                    "--background",
+                    "--python",
+                    worker_script,
+                    "--",
+                    payload_json,
+                ]
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creation_flags,
+                )
+                self.props.progress_label = "S7 Bake MLOD · Cycles Worker"
+                self.phase = "POLL"
+                return None
+
+            if self.phase == "POLL":
+                if self._proc is None:
+                    self.result.step_error = "Bake worker process missing"
+                    self._cleanup()
+                    return self.result
+                rc = self._proc.poll()
+                if rc is None:
+                    return None  # Still baking in background process — 0ms main-thread block!
+
+                if not os.path.isfile(self._result_json):
+                    self.result.step_error = f"Bake worker exited (code {rc}) without result"
+                    self._cleanup()
+                    return self.result
+
+                with open(self._result_json, "r", encoding="utf-8") as fh:
+                    outcome = json.load(fh)
+                if not outcome.get("ok"):
+                    self.result.step_error = str(outcome.get("error") or f"Bake worker failed (code {rc})")
+                    self._cleanup()
+                    return self.result
+
+                uv_files = outcome.get("uv_files") or {}
+                if uv_files:
+                    self._apply_worker_uvs(uv_files)
+                create_source_bake(self.context, self.targets, self.tex_base)
+
+                bcr_path = str(outcome.get("bcr_path") or "")
+                bcr_name = str(outcome.get("bcr_name") or f"{self.tex_base}_BCR")
+                bcr_img = None
+                if bcr_path and os.path.isfile(bcr_path):
+                    bcr_img = bpy.data.images.load(bcr_path, check_existing=True)
+                    bcr_img.name = bcr_name
+                    if bool(p.keep_source_bake):
+                        bcr_img.pack()
+
+                if p.step_remove_uv3:
+                    removed_count = remove_bake_uv_from_targets(self.targets, self.uv_name, self.uv_channel)
+                    self.result.info(f"Removed bake UV ({self.uv_name}) from {removed_count} object(s)", status=STATUS_SUCCESS)
+
+                if p.step_create_material:
+                    mat = build_basic_bcr_material(self.mat_name, bcr_img)
+                    assign_basic_material(self.targets, mat, clear_existing=bool(p.step_remove_materials))
+                    self.result.info(f"Material ready: {mat.name} (Principled BSDF)", status=STATUS_SUCCESS)
+
+                for obj in self.targets:
+                    if not is_alive(obj):
+                        continue
+                    detail = f"Baked {bcr_name}" if bcr_img is not None else f"Prepared {self.tex_base}"
+                    self.result.add(obj.name, STATUS_SUCCESS, detail)
+                    if self.state is not None:
+                        self.state.advance(obj.name)
+
+                self._cleanup()
+                return self.result
+        except Exception as exc:
+            self.result.step_error = f"{type(exc).__name__}: {exc}"
+            self._cleanup()
+            return self.result
+        return self.result
 
 
 def step_bake_mlod(context, props, state) -> StepResult:

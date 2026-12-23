@@ -1,0 +1,128 @@
+{
+  "$schema": "./design_tokens.schema.json",
+  "meta": {
+    "name": "FullDestruc_Tool — N-Panel Design System",
+    "version": "1.1.0",
+    "stitch_project_id": "5444072172022059116",
+    "stitch_url": "https://stitch.google.com/projects/5444072172022059116",
+    "figma_file_key": "0x4UYghRJ2iOUXp0B3vxVu",
+    "figma_url": "https://www.figma.com/design/0x4UYghRJ2iOUXp0B3vxVu",
+    "target_blender": "5.2+",
+    "n_panel_width_px": 320
+  },
+  "primitives": {
+    "neutral": {
+      "950": "#121316",
+      "900": "#181A1F",
+      "850": "#1F2228",
+      "800": "#262A32",
+      "750": "#2E333D",
+      "700": "#383E4A",
+      "600": "#4B5262",
+      "400": "#8D95A5",
+      "300": "#B5BCC9",
+      "100": "#F2F4F8"
+    },
+    "accent": {
+      "sage_400": "#9CC29B",
+      "sage_500": "#84B083",
+      "sage_900": "#1E2D22",
+      "on_sage_container": "#C5EDC3",
+      "lime_400": "#B6FF1A"
+    },
+    "semantic": {
+      "danger_400": "#E56B6F",
+      "danger_900": "#361E22",
+      "on_danger_container": "#FFDAD9",
+      "success_400": "#52C48A",
+      "success_900": "#1B3126",
+      "on_success_container": "#88F9BA",
+      "warning_400": "#E5A94C",
+      "warning_900": "#352A1A",
+      "on_warning_container": "#FFDDB1",
+      "info_400": "#5EA2F5",
+      "info_900": "#1C2A3D",
+      "on_info_container": "#D3E3FF"
+    }
+  },
+  "color": {
+    "bg": {
+      "canvas": "#121316",
+      "panel": "#181A1F",
+      "card": "#1F2228",
+      "elevated": "#1F2228",
+      "input": "#1F2228",
+      "control": "#262A32",
+      "control_hover": "#2E333D"
+    },
+    "border": {
+      "subtle": "#262A32",
+      "default": "#383E4A",
+      "focus": "#9CC29B"
+    },
+    "text": {
+      "primary": "#F2F4F8",
+      "secondary": "#B5BCC9",
+      "muted": "#8D95A5",
+      "on_accent": "#121316"
+    },
+    "accent": {
+      "primary": "#9CC29B",
+      "primary_hover": "#84B083",
+      "soft": "#1E2D22",
+      "on_soft": "#C5EDC3",
+      "vivid": "#B6FF1A"
+    },
+    "status": {
+      "danger": "#E56B6F",
+      "danger_bg": "#361E22",
+      "on_danger_bg": "#FFDAD9",
+      "success": "#52C48A",
+      "success_bg": "#1B3126",
+      "on_success_bg": "#88F9BA",
+      "warning": "#E5A94C",
+      "warning_bg": "#352A1A",
+      "on_warning_bg": "#FFDDB1",
+      "info": "#5EA2F5",
+      "info_bg": "#1C2A3D",
+      "on_info_bg": "#D3E3FF"
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 16,
+    "lg": 24,
+    "xl": 32,
+    "2xl": 40
+  },
+  "radius": {
+    "sm": 6,
+    "md": 8,
+    "lg": 12,
+    "pill": 999
+  },
+  "typography": {
+    "font_family": "Inter",
+    "mono_family": "Source Code Pro",
+    "scale": {
+      "large_title": { "size": 24, "line_height": 30, "weight": 700 },
+      "title_1":     { "size": 18, "line_height": 24, "weight": 700 },
+      "title_2":     { "size": 15, "line_height": 20, "weight": 600 },
+      "headline":    { "size": 13, "line_height": 18, "weight": 600 },
+      "body":        { "size": 12, "line_height": 17, "weight": 400 },
+      "subhead":     { "size": 12, "line_height": 15, "weight": 500 },
+      "caption":     { "size": 12, "line_height": 14, "weight": 400 }
+    }
+  },
+  "layout": {
+    "panel_width": 320,
+    "panel_min_width": 260,
+    "rail_width": 48,
+    "card_padding": 12,
+    "section_gap": 16,
+    "control_gap": 8,
+    "control_height": 32,
+    "hero_height": 36
+  }
+}

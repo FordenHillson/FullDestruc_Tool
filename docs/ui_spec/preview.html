@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FullDestruc_Tool — Real 8-Tool N-Panel Spec (320px)</title>
+<style>
+  :root {
+    --bg-canvas: #0b0c0e;
+    --bg-panel: #121316;
+    --bg-card: #181a1f;
+    --bg-elevated: #1f2228;
+    --bg-control: #262a32;
+    --bg-control-hover: #2e333d;
+    --border-subtle: #262a32;
+    --border-default: #383e4a;
+    --border-focus: #9cc29b;
+    --text-primary: #f2f4f8;
+    --text-secondary: #b5bcc9;
+    --text-muted: #8d95a5;
+    --text-on-accent: #121316;
+    --accent-primary: #9cc29b;
+    --accent-primary-hover: #84b083;
+    --accent-soft: #1e2d22;
+    --danger: #e56b6f;
+    --danger-bg: #361e22;
+    --success: #52c48a;
+    --success-bg: #1b3126;
+    --warning: #e5a94c;
+    --warning-bg: #352a1a;
+    --info: #5ea2f5;
+    --info-bg: #1c2a3d;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-pill: 999px;
+  }
+  [data-accent="lime"] {
+    --accent-primary: #b6ff1a;
+    --accent-primary-hover: #9fe60f;
+    --accent-soft: #222e12;
+    --border-focus: #b6ff1a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg-canvas); color: var(--text-primary);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 20px 16px 48px; gap: 14px;
+  }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
+    background: var(--bg-card); border: 1px solid var(--border-subtle);
+    padding: 9px 14px; border-radius: var(--radius-lg); font-size: 12px; color: var(--text-secondary);
+  }
+  .toolbar a { color: var(--accent-primary); text-decoration: none; }
+  .log-bar {
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--accent-primary);
+    background: var(--bg-card); border: 1px solid var(--border-subtle);
+    padding: 7px 14px; border-radius: var(--radius-md); min-width: 320px; text-align: center;
+  }
+  .npanel-shell {
+    width: 320px; background: var(--bg-panel); border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg); padding: 10px 10px 12px 8px;
+    display: flex; gap: 8px; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+  }
+  .tool-rail {
+    width: 44px; flex-shrink: 0; background: var(--bg-card); border: 1px solid var(--border-subtle);
+    border-radius: 10px; padding: 6px 4px; display: flex; flex-direction: column;
+    gap: 5px; align-items: center; align-self: flex-start;
+  }
+  .rail-btn {
+    width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated); color: var(--text-secondary); font-size: 10px; font-weight: 600;
+    cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.12s;
+  }
+  .rail-btn:hover { background: var(--bg-control); color: var(--text-primary); }
+  .rail-btn.active { background: var(--accent-primary); color: var(--text-on-accent); border-color: transparent; }
+  .tool-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .tool-header { display: flex; justify-content: space-between; align-items: center; padding: 2px 2px 4px; }
+  .tool-header-title { font-size: 14px; font-weight: 600; }
+  .card {
+    background: var(--bg-card); border: 1px solid var(--border-subtle);
+    border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .row { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .row-nowrap { display: flex; gap: 5px; align-items: center; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .label-muted { font-size: 10px; color: var(--text-muted); }
+  .btn {
+    border: 1px solid transparent; border-radius: var(--radius-md);
+    padding: 6px 9px; font-size: 11px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    color: var(--text-primary); background: var(--bg-control); transition: background 0.12s;
+  }
+  .btn:hover { background: var(--bg-control-hover); }
+  .btn-primary { background: var(--accent-primary); color: var(--text-on-accent); font-weight: 600; }
+  .btn-primary:hover { background: var(--accent-primary-hover); }
+  .btn-soft { background: var(--accent-soft); color: var(--accent-primary); border-color: var(--border-focus); }
+  .btn-elevated { background: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-secondary); }
+  .btn-danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
+  .btn-full { width: 100%; }
+  .btn-hero { width: 100%; border-radius: var(--radius-pill); padding: 9px 12px; font-size: 12px; font-weight: 600; }
+  .field-row {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+    border-radius: 7px; padding: 6px 8px; font-size: 11px; color: var(--text-secondary);
+  }
+  .field-row.alert { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
+  .segmented { display: flex; gap: 3px; background: var(--bg-elevated); padding: 3px; border-radius: 8px; }
+  .seg-item {
+    flex: 1; border: none; background: transparent; color: var(--text-muted);
+    font-size: 10px; font-weight: 500; padding: 5px 4px; border-radius: 6px; cursor: pointer;
+  }
+  .seg-item.active { background: var(--bg-control-hover); color: var(--text-primary); }
+  .collapse-hdr {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+    border-radius: 7px; padding: 6px 8px; font-size: 11px; cursor: pointer; user-select: none;
+  }
+  .tool-view { display: none; flex-direction: column; gap: 8px; }
+  .tool-view.active { display: flex; }
+  .text-input {
+    width: 100%; background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+    border-radius: 7px; padding: 6px 8px; color: var(--text-primary); font-size: 11px; outline: none;
+  }
+  .text-input:focus { border-color: var(--border-focus); }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <strong>FullDestruc_Tool — Real 8-Tool N-Panel Spec (Audited from panel_*.py)</strong>
+  <span>|</span>
+  <button class="btn btn-primary" onclick="setAccent('sage')">Sage</button>
+  <button class="btn" onclick="setAccent('lime')">Lime</button>
+  <span>|</span>
+  <a href="https://www.figma.com/design/0x4UYghRJ2iOUXp0B3vxVu" target="_blank">Figma ↗</a>
+</div>
+
+<div class="log-bar" id="eventLog">1:1 Audit from addon/ui/panel_*.py — click any tool on the left rail</div>
+
+<div class="npanel-shell">
+  <div class="tool-rail">
+    <button class="rail-btn active" title="Apple Bite" onclick="selectTool('APPLE_BITE', 'Apple Bite', this)">AB</button>
+    <button class="rail-btn" title="Fracture" onclick="selectTool('FRACTURE', 'Fracture', this)">FR</button>
+    <button class="rail-btn" title="Concrete Damage" onclick="selectTool('DAMAGE', 'Concrete Damage', this)">DM</button>
+    <button class="rail-btn" title="Brick" onclick="selectTool('BRICK', 'Brick Generator', this)">BK</button>
+    <button class="rail-btn" title="Concrete Rebars" onclick="selectTool('REBAR', 'Concrete Rebars', this)">RB</button>
+    <button class="rail-btn" title="Naming" onclick="selectTool('NAMING', 'Naming & Validate', this)">NM</button>
+    <button class="rail-btn" title="Cleanup" onclick="selectTool('CLEANUP', 'Cleanup', this)">CL</button>
+    <button class="rail-btn" title="Batch" onclick="selectTool('BATCH', 'Batch Pipeline', this)">BT</button>
+  </div>
+
+  <div class="tool-content">
+    <div class="tool-header">
+      <span class="tool-header-title" id="hdrTitle">Apple Bite</span>
+      <div class="row-nowrap">
+        <button class="btn" style="padding:4px 6px;font-size:10px;" title="Viewport Dock" onclick="log('Toggle Viewport Dock')">▭</button>
+        <button class="btn" style="padding:4px 6px;font-size:10px;" title="Engine & Settings Popover" onclick="log('Open FDT_PT_popover_settings')">⚙</button>
+      </div>
+    </div>
+
+    <!-- 1. APPLE BITE (Real Idle + Active Session states) -->
+    <div class="tool-view active" id="view-APPLE_BITE">
+      <div class="segmented">
+        <button class="seg-item active" onclick="abState('idle', this)">State: Idle</button>
+        <button class="seg-item" onclick="abState('active', this)">State: Active Session</button>
+      </div>
+
+      <div class="card" id="ab-idle">
+        <div style="font-size:12px;color:var(--success);font-weight:500;">✓ Ready · Cube</div>
+        <button class="btn btn-primary btn-full" style="padding:10px;font-size:12px;" onclick="log('fdt.applebite_smart_start')">▶ Start Cut</button>
+        <div class="field-row alert"><span>Material (unset)</span><button class="btn btn-danger" style="padding:2px 6px;font-size:10px;" onclick="log('fdt.pick_surface_material')">✎</button></div>
+        <button class="btn btn-full" onclick="log('fdt.applebite_fill_cut_caps')">☑ Fill Cap</button>
+      </div>
+
+      <div class="card" id="ab-active" style="display:none;">
+        <div class="field-row"><span>■ Cut_01</span><span class="label-muted">Palette ▾</span></div>
+        <div class="grid-2">
+          <button class="btn" onclick="log('fdt.applebite_add_box')">+ Box</button>
+          <button class="btn" onclick="log('fdt.applebite_draw_cutter')">Draw</button>
+          <button class="btn btn-elevated" onclick="log('fdt.applebite_interactive')">Click Place</button>
+          <button class="btn btn-elevated" onclick="log('fdt.applebite_add_mesh')">+ Mesh</button>
+        </div>
+        <div class="segmented">
+          <button class="seg-item active" onclick="pickSeg(this,'Result')">Result</button>
+          <button class="seg-item" onclick="pickSeg(this,'Pieces')">Pieces</button>
+          <button class="seg-item" onclick="pickSeg(this,'Both')">Both</button>
+        </div>
+        <div class="row-nowrap">
+          <button class="btn btn-soft" style="flex:1;font-size:10px;" onclick="log('Toggle show_zone_grid')">Grid</button>
+          <button class="btn" style="flex:1;font-size:10px;" onclick="log('Toggle enable_rough')">Rough</button>
+          <button class="btn" style="padding:5px 7px;font-size:10px;" onclick="log('Open FDT_PT_popover_rough')">⚙</button>
+        </div>
+        <div class="field-row"><span>M_Concrete_Inner</span><span class="label-muted">✎ · Out</span></div>
+        <div class="collapse-hdr" onclick="log('Toggle ui_show_cutter_layers')"><span>▸ Layers (3)</span><span class="label-muted">Main 1 · 3 Pieces</span></div>
+        <button class="btn btn-primary btn-hero" onclick="log('fdt.applebite_apply')">✓ APPLY · 3 Cuts</button>
+        <div class="grid-2">
+          <button class="btn" onclick="log('fdt.applebite_exit')">Pause</button>
+          <button class="btn btn-danger" onclick="log('fdt.applebite_cancel')">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. FRACTURE (Real panel_fracture.py) -->
+    <div class="tool-view" id="view-FRACTURE">
+      <div class="segmented">
+        <button class="seg-item active" onclick="pickSeg(this,'Fracture')">Fracture</button>
+        <button class="seg-item" onclick="pickSeg(this,'Physics')">Physics</button>
+      </div>
+      <div class="card">
+        <div class="grid-2">
+          <div class="field-row"><span>Pieces</span><strong>12</strong></div>
+          <div class="field-row"><span>Layers</span><strong>1</strong></div>
+        </div>
+        <div class="field-row"><span>Seed Domain</span><span class="label-muted">BBox ▾</span></div>
+        <div class="field-row"><span>Cell Margin</span><strong>0.002</strong></div>
+        <div class="field-row"><span>Method</span><span class="label-muted">Built-in ▾</span></div>
+        <div class="field-row alert"><span>Inner Material</span><span>unset</span></div>
+        <button class="btn btn-primary btn-full" onclick="log('fdt.fracture_generate')">Step 1: Generate Cutters</button>
+        <button class="btn btn-full" onclick="log('fdt.fracture_apply')">Step 2: Apply Cutters & UVs</button>
+        <button class="btn btn-danger btn-full" onclick="log('fdt.fracture_cancel')">Cancel Fracture</button>
+      </div>
+    </div>
+
+    <!-- 3. CONCRETE DAMAGE (Real panel_damage.py) -->
+    <div class="tool-view" id="view-DAMAGE">
+      <div class="card">
+        <div class="label-muted">Ready · 1 mesh(es) selected</div>
+        <button class="btn btn-primary btn-full" onclick="log('fdt.damage_add')">Add Concrete Damage (1)</button>
+      </div>
+      <div class="card">
+        <div class="segmented">
+          <button class="seg-item" onclick="pickSeg(this,'Light')">Light</button>
+          <button class="seg-item active" onclick="pickSeg(this,'Medium')">Medium</button>
+          <button class="seg-item" onclick="pickSeg(this,'Heavy')">Heavy</button>
+        </div>
+        <div class="field-row"><span>Target Mat · Auto Sharp</span><span>✎</span></div>
+        <button class="btn btn-full" onclick="log('fdt.damage_stamp_modal')">⌖ Click-to-Stamp (Crater)</button>
+        <div class="collapse-hdr"><span>▸ ☑ Edge Chipping</span></div>
+        <div class="collapse-hdr"><span>▸ ☑ Corner Breaks</span></div>
+        <div class="collapse-hdr"><span>▸ ☑ Surface Peel</span></div>
+        <div class="collapse-hdr"><span>▸ ☐ Crack Grooves</span></div>
+        <div class="field-row alert"><span>Inner Mat (unset)</span><span>✎</span></div>
+        <div class="collapse-hdr"><span>▸ Game-Ready Output</span></div>
+      </div>
+    </div>
+
+    <!-- 4. BRICK (Real panel_tools.py draw_brick) -->
+    <div class="tool-view" id="view-BRICK">
+      <div class="card">
+        <button class="btn btn-primary btn-full" onclick="log('fdt.brick_create')">Create Brick</button>
+        <button class="btn btn-full" onclick="log('fdt.brick_draw_path')">Draw Brick Path</button>
+        <button class="btn btn-full" onclick="log('fdt.brick_from_faces')">Add by Selected Faces</button>
+        <button class="btn btn-full" onclick="log('fdt.brick_add_to_selected')">Add to Selected Objects</button>
+        <button class="btn btn-elevated btn-full" onclick="log('fdt.brick_repair')">Append New Node / Repair</button>
+        <div class="row-nowrap">
+          <div class="field-row" style="flex:1;"><span>LOD</span><strong>0</strong></div>
+          <button class="btn btn-soft" onclick="log('fdt.brick_apply_lods')">Apply</button>
+        </div>
+        <div class="collapse-hdr"><span>▸ Box Tube Cover</span></div>
+      </div>
+    </div>
+
+    <!-- 5. REBAR (Real panel_rebar.py) -->
+    <div class="tool-view" id="view-REBAR">
+      <div class="card">
+        <div style="font-size:12px;font-weight:600;">▾ Basics</div>
+        <div class="field-row alert"><span>Target Material (unset)</span><span>✎</span></div>
+        <div class="grid-2">
+          <div class="field-row"><span>Sparse</span><span>▾</span></div>
+          <div class="field-row"><span>Ø40 mm</span><span>▾</span></div>
+        </div>
+        <div class="row-between">
+          <span class="label-muted">Pick Target Mat first</span>
+          <button class="btn" style="padding:4px 8px;font-size:10px;" onclick="log('Toggle enable_debris')">Debris</button>
+        </div>
+        <button class="btn btn-primary btn-hero" onclick="log('fdt.rebar_create')">+ Create Rebar</button>
+      </div>
+      <div class="collapse-hdr"><span>▸ Look</span></div>
+      <div class="collapse-hdr"><span>▸ Advanced</span></div>
+      <div class="collapse-hdr"><span>▸ System & Sets</span></div>
+    </div>
+
+    <!-- 6. NAMING (Real panel_tools.py draw_naming) -->
+    <div class="tool-view" id="view-NAMING">
+      <div class="card">
+        <div style="font-size:12px;font-weight:600;">▾ Set Name ID</div>
+        <div class="grid-2">
+          <input class="text-input" placeholder="ID" value="A" />
+          <input class="text-input" placeholder="VIS" value="!B#A" />
+        </div>
+        <div class="row-nowrap">
+          <button class="btn btn-primary" style="flex:1;font-size:10px;" onclick="log('fdt.set_name_id SET')">Set</button>
+          <button class="btn" style="font-size:10px;" onclick="log('ID_ONLY')">ID</button>
+          <button class="btn" style="font-size:10px;" onclick="log('VIS_ONLY')">VIS</button>
+          <button class="btn" style="font-size:10px;" onclick="log('LOD_ONLY')">LOD</button>
+        </div>
+      </div>
+      <div class="collapse-hdr"><span>▸ Validate Name</span></div>
+      <div class="collapse-hdr"><span>▸ Merge Same Condition</span></div>
+      <div class="collapse-hdr"><span>▸ Type View (LOD / Collider / Zone)</span></div>
+    </div>
+
+    <!-- 7. CLEANUP (Real panel_tools.py draw_cleanup) -->
+    <div class="tool-view" id="view-CLEANUP">
+      <div class="segmented">
+        <button class="seg-item active" onclick="pickSeg(this,'Selected')">Selected</button>
+        <button class="seg-item" onclick="pickSeg(this,'Scene')">Scene</button>
+        <button class="seg-item" onclick="pickSeg(this,'Suffix')">Suffix</button>
+      </div>
+      <div class="label-muted" style="padding-left:4px;">3 mesh(es) in scope</div>
+      <div class="collapse-hdr"><span>▸ Find Texture</span></div>
+      <div class="collapse-hdr"><span>▸ Delete by Material</span></div>
+      <div class="collapse-hdr"><span>▸ Replace Material</span></div>
+      <div class="collapse-hdr"><span>▸ Fix Mat Slots</span></div>
+      <div class="collapse-hdr"><span>▸ Cleanup Checklist (Run Cleanup)</span></div>
+    </div>
+
+    <!-- 8. BATCH (Real panel_batch.py) -->
+    <div class="tool-view" id="view-BATCH">
+      <div class="card">
+        <div class="field-row"><span>Scope</span><span class="label-muted">Selected ▾</span></div>
+        <button class="btn btn-primary btn-hero" onclick="log('fdt.batch_run')">▶ Run Batch</button>
+      </div>
+      <div class="collapse-hdr"><span>▸ Prep (Checklist & Size Overlay)</span></div>
+      <div class="collapse-hdr"><span>▸ Game MAT DB</span></div>
+      <div class="collapse-hdr"><span>▸ Advanced Presets</span></div>
+      <div class="collapse-hdr"><span>▸ S1 Validate & Backup</span></div>
+      <div class="collapse-hdr"><span>▸ S2–S6 Rename / Geo / Convex / LOD / Clean</span></div>
+      <div class="collapse-hdr"><span>▸ S7–S9 Bake MLOD / Export</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const logEl = document.getElementById('eventLog');
+  function log(msg) { logEl.textContent = msg; }
+  function setAccent(mode) { document.documentElement.dataset.accent = mode === 'lime' ? 'lime' : ''; log('Accent: ' + mode.toUpperCase()); }
+  function selectTool(id, title, btn) {
+    document.querySelectorAll('.rail-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('hdrTitle').textContent = title;
+    document.querySelectorAll('.tool-view').forEach(v => v.classList.remove('active'));
+    document.getElementById('view-' + id).classList.add('active');
+    log('fdt.set_active_tool -> ' + id);
+  }
+  function abState(mode, btn) {
+    btn.parentElement.querySelectorAll('.seg-item').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('ab-idle').style.display = mode === 'idle' ? 'flex' : 'none';
+    document.getElementById('ab-active').style.display = mode === 'active' ? 'flex' : 'none';
+    log('Apple Bite state -> ' + mode.toUpperCase());
+  }
+  function pickSeg(el, name) {
+    el.parentElement.querySelectorAll('.seg-item').forEach(b => b.classList.remove('active'));
+    el.classList.add('active');
+    log('Selected -> ' + name);
+  }
+</script>
+</body>
+</html>
