@@ -15,7 +15,7 @@ bl_info = {
 import importlib
 import sys
 
-from . import ops, preferences, props, props_damage, props_fracture, props_tools, ui
+from . import ops, preferences, props, props_batch, props_damage, props_fracture, props_tools, ui
 
 
 _RELOAD_ORDER = (
@@ -48,14 +48,27 @@ _RELOAD_ORDER = (
     "core.damage_concrete",
     "core.damage_engine",
     "core.damage_finalize",
+    "core.batch_common",
+    "core.batch_presets",
+    "core.batch_gamemat",
+    "core.batch_naming",
+    "core.batch_geometry",
+    "core.batch_steps",
+    "core.batch_convex",
+    "core.batch_lod",
+    "core.batch_cleanup",
+    "core.batch_registry",
+    "core.batch",
     "core",
     "preferences",
     "props",
     "props_tools",
     "props_fracture",
     "props_damage",
+    "props_batch",
     "ops.material_picker",
     "ops.apple_bite_ops",
+    "ops.batch_ops",
     "ops.rebar_ops",
     "ops.tools_ops",
     "ops.brick_ops",
@@ -105,6 +118,7 @@ def register():
     props_tools.register()
     props_fracture.register()
     props_damage.register()
+    props_batch.register()
     ops.register()
     ui.register()
     live_sync.register()
@@ -116,6 +130,7 @@ def unregister():
     live_sync.unregister()
     ui.unregister()
     ops.unregister()
+    props_batch.unregister()
     props_damage.unregister()
     props_fracture.unregister()
     props_tools.unregister()
