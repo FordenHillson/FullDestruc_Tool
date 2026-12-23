@@ -12,9 +12,9 @@
 | Gate 1 | ผู้ใช้อนุมัติแผนแล้ว (`อนุมัติ`) | [x] ผ่าน |
 | Gate 2 | ผู้ใช้สั่งเริ่ม Phase 1 แล้ว | [x] ผ่าน |
 | Stage 2A | Shared Gallery check / sync | [x] ไม่มี `gallery.config.json` → เก็บ Tier A ใน addon ก่อน |
-| Stage 2B | พัฒนาโค้ดตามเฟส | [~] Phase 1–3 เสร็จแล้ว |
-| Stage 3 | Isolated Audit | [ ] ยังไม่ถึง |
-| Stage 4 | อัปเดตเอกสาร Obsidian | [ ] ยังไม่ถึง |
+| Stage 2B | พัฒนาโค้ดตามเฟส | [x] Phase 1–7 เสร็จแล้ว (รอเทส Blender 5.2 จริงสำหรับ Phase 4–7) |
+| Stage 3 | Isolated Audit | [~] `PENDING_USER_CHECK` (`TIER_3_STATIC_ONLY`: 31/31 Batch files exit 0, 0 BLOCKER) |
+| Stage 4 | อัปเดตเอกสาร Obsidian | [ ] Hold รอผลยืนยันเทสต์ใน Blender 5.2 จริง |
 
 ## ผลสำรวจระบบเดิม (Recon)
 
@@ -46,10 +46,10 @@
 - [ ] Preset สำหรับ Advanced setting (บันทึก/โหลด/ลบ preset ของค่าขั้นสูงแยกจาก UI พื้นฐาน)
 
 ### C. Prep (manual)
-- [ ] Size Inspector: คำนวณขนาด object, แสดงรายการเรียงตามขนาด คลิกเลือก object ได้, แสดงสีแบบไล่ระดับ: พอดี = เขียว / เล็กไป = ฟ้า→น้ำเงินเข้ม / ใหญ่ไป = ส้ม→แดงเข้ม
-- [ ] ไม่เขียนทับ `Object.color` ถาวร (ขัด invariant 5) → ใช้ overlay/สีชั่วคราวใน viewport แล้วคืนค่า
-- [ ] Checklist ของผู้ใช้ 2 ข้อ (material ของ debris, mesh ทะลุ/non-manifold) แบบติ๊กถูกและบันทึกใน Scene
-- [ ] Pre-game MAT: ใช้ Game MAT system ใหม่ (ดูข้อ E)
+- [x] Size Inspector: คำนวณขนาด object, แสดงรายการเรียงตามขนาด คลิกเลือก object ได้, แสดงสีแบบไล่ระดับ: พอดี = เขียว / เล็กไป = ฟ้า→น้ำเงินเข้ม / ใหญ่ไป = ส้ม→แดงเข้ม (Phase 6: `batch_size_grade.py`, `batch_size_overlay.py`, `panel_batch.py`)
+- [x] ไม่เขียนทับ `Object.color` ถาวร (ขัด invariant 5) → ใช้ GPU overlay ชั่วคราวใน viewport (Phase 6: `batch_size_overlay.py`)
+- [x] Checklist ของผู้ใช้ 2 ข้อ (material ของ debris, mesh ทะลุ/non-manifold) แบบติ๊กถูกและบันทึกใน Scene (Phase 6: `panel_batch.py`)
+- [x] Pre-game MAT: ใช้ Game MAT system ใหม่ (Phase 6: `fdt.batch_assign_pre_gamemat`)
 
 ### D. S1–S6
 - [x] S1 Validate & Backup: บันทึก backup `.blend` แบบ copy (ไม่เซฟทับไฟล์ที่ Batch แล้ว) + รายงานผลตรวจ UV channel > 2, ชื่อ UVMap0/UVMap1, vertex color/color attributes เดิม (Phase 2)
@@ -68,22 +68,22 @@
 - [x] สร้าง/ผูก Blender material ชื่อ `[material name]_[GUID]`; ไม่กลืน exception (Phase 1 + ใช้ใน S4 Phase 3)
 
 ### F. S7 Bake MLOD (ใหม่)
-- [ ] เลือก object ที่มี LOD0 / LOD สุดท้ายตามชื่อ → สร้าง UV channel 3 → Smart UV Project (setting เดิม) → duplicate + join เป็น Source Bake
-- [ ] Bake 2 texture (BaseColor + Roughness) → บันทึกที่ Output (ถ้าไม่มี path ต้อง error ชัดเจน) → รวมเป็น BCR
-- [ ] ลบ UV channel 3 ออกจากทุก object ยกเว้น Source Bake (คง UV0/UV1 เดิม)
-- [ ] สร้าง Blender basic material (Principled BSDF + Image Node ต่อ BCR) แทนการ register material ภายนอก
-- [ ] Re-Bake เหลือเฉพาะโหมด TEXTURE จาก Source Bake
+- [x] เลือก object ที่มี LOD0 / LOD สุดท้ายตามชื่อ → สร้าง UV channel 3 → Smart UV Project (setting เดิม) → duplicate + join เป็น Source Bake (Phase 4: `batch_bake.py`)
+- [x] Bake 2 texture (BaseColor + Roughness) → บันทึกที่ Output (ถ้าไม่มี path ต้อง error ชัดเจน) → รวมเป็น BCR (Phase 4: `batch_bake.py` + `batch_image.py`)
+- [x] ลบ UV channel 3 ออกจากทุก object ยกเว้น Source Bake (คง UV0/UV1 เดิม) (Phase 4)
+- [x] สร้าง Blender basic material (Principled BSDF + Image Node ต่อ BCR) แทนการ register material ภายนอก (Phase 4)
+- [x] Re-Bake เหลือเฉพาะโหมด TEXTURE จาก Source Bake (Phase 4: `batch_bake.step_rebake_texture`)
 
 ### G. Export + Meta Inspector
-- [ ] ตรวจ `<Output>/<collection name>.xob.meta` เทียบชื่อไฟล์กับ collection
-- [ ] แสดงสถานะ Tag (Simplygon / Export Scene Hierarchy) และปุ่ม Tag เฉพาะไฟล์ที่ยังขาด
-- [ ] Export ผ่าน external exporter adapter (ไม่ผูก API ตรง)
+- [x] ตรวจ `<Output>/<collection name>.xob.meta` เทียบชื่อไฟล์กับ collection (Phase 5: `batch_meta.py`)
+- [x] แสดงสถานะ Tag (Simplygon / Export Scene Hierarchy) และปุ่ม Tag เฉพาะไฟล์ที่ยังขาด (Phase 5: `batch_meta.py`, `fdt.batch_meta_tag`; UI ใน Phase 6)
+- [x] Export ผ่าน external exporter adapter (ไม่ผูก API ตรง) (Phase 5: `batch_export.py`)
 
 ### H. Batch Result หน้าต่างภายนอก
-- [ ] PySide6 external window (singleton แบบ `qt_bridge.py`) แสดงผลรวม/ราย step/ราย object/error details/คัดลอก error
-- [ ] เปิดอัตโนมัติเมื่อ Batch เสร็จหรือเกิด error
-- [ ] ถ้าเปิด batch ใหม่ขณะหน้าต่างยังเปิด → refresh ข้อมูลในหน้าต่างเดิม (ไม่เปิดซ้ำ)
-- [ ] Fallback เป็น N-Panel report ถ้า PySide6 ไม่พร้อม
+- [x] PySide6 external window (singleton แบบ `qt_bridge.py`) แสดงผลรวม/ราย step/ราย object/error details/คัดลอก error (Phase 7: `batch_result_window.py`)
+- [x] เปิดอัตโนมัติเมื่อ Batch เสร็จหรือเกิด error (Phase 7: `batch.add_finished_callback(on_batch_finished)`)
+- [x] ถ้าเปิด batch ใหม่ขณะหน้าต่างยังเปิด → refresh ข้อมูลในหน้าต่างเดิม (ไม่เปิดซ้ำ) (Phase 7: `show_batch_result` singleton)
+- [x] Fallback เป็น N-Panel report ถ้า PySide6 ไม่พร้อม (Phase 6–7: `panel_batch.py` + `fdt.batch_open_results`)
 
 ## Module Plan (Tier A / Tier B)
 
@@ -120,11 +120,39 @@
   - `addon/__init__.py` — `_RELOAD_ORDER` เพิ่ม `core.batch_convex`, `core.batch_lod`, `core.batch_cleanup`, `core.batch_registry`
   - tests: `tests/test_batch_phase3.py` (6 tests: naming helpers, S4 SMART+GameMAT+layer, S4 LOD_CONVEX+warning+COM+skip, lod_plan, S5 LOD/COPY/skip, S6 cleanup) + `tests/test_batch_phase3_runner.py` (4 tests: registry, step-major progress s04–s06, S4 empty-mesh failure, S5 no-LOD0 error) — Batch tests รวม Phase 1–3 **32/32 PASS**
   - ปรับ `tests/test_batch_phase2.py` reset helper และ `test_batch_phase2_runner.py` ให้ปิด s04–s06 สำหรับเทสต์ Phase 2
-- [ ] Phase 4: S7 Bake refactor (ไม่มี external material registration) + Re-Bake TEXTURE
-- [ ] Phase 5: Export adapter + Meta Inspector
-- [ ] Phase 6: N-Panel Batch tab + Prep (size inspector, checklist, pre-game MAT) + presets UI
-- [ ] Phase 7: PySide6 Batch Result window + refresh-in-place
-- [ ] Phase 8: Tests (headless Blender), Audit (static/AST/IP/modularity), เอกสาร Obsidian
+- [x] Phase 4: S7 Bake refactor (ไม่มี external material registration) + Re-Bake TEXTURE
+  - `addon/core/batch_image.py` (Tier A candidate, 90 บรรทัด) — `merge_bcr_pixels`, `new_bake_image`, `save_image_tiff`, `merge_bcr_images`
+  - `addon/core/batch_bake.py` (538 บรรทัด) — S7 `step_bake_mlod` + `step_rebake_texture` (Source Bake only), output path validation (`resolve_bake_output_dir`), UV3 Smart UV Project/remove, basic Principled BSDF + BCR material
+  - `addon/core/batch_registry.py` — เพิ่ม `s07` (`S7  Bake MLOD`)
+  - `addon/__init__.py` — `_RELOAD_ORDER` เพิ่ม `core.batch_image`, `core.batch_bake`
+  - `tests/test_batch_phase4.py` (9 tests) + ลงทะเบียนใน `tests/run_tests.py` + isolate `bake_mlod.enabled = False` ใน Phase 2/3 runner tests
+  - Verification: `py_compile` PASS, `audit_check.py --quick` 0 findings ในไฟล์ batch และ `test_batch_phase4.py` (`PASS`); headless Blender 5.2 tests รอรันบนเครื่องที่มี Blender (VM นี้ไม่มี `blender`/`numpy`)
+- [x] Phase 5: Export adapter + Meta Inspector
+  - `addon/core/batch_meta.py` (Tier A candidate, 199 บรรทัด) — `has_tag`, `inject_tag_text`, `inject_tag_file`, `inspect_meta_file`, `inspect_collections`, `tag_missing`
+  - `addon/core/batch_export.py` (258 บรรทัด) — pluggable `register_exporter_adapter`/`unregister_exporter_adapter`/`get_exporter_adapter`, S8 `step_export`, S9 `step_meta_inspector` (auto-tag Simplygon เมื่อ S5 ผ่าน), `tag_collection_meta`
+  - `addon/core/batch_registry.py` — เพิ่ม `s08` (`S8  Export`) และ `s09` (`S9  Meta Inspector`)
+  - `addon/ops/batch_ops.py` — เพิ่ม `fdt.batch_meta_tag`
+  - `addon/__init__.py` — `_RELOAD_ORDER` เพิ่ม `core.batch_meta`, `core.batch_export`
+  - `tests/test_batch_phase5.py` (6 tests) + ลงทะเบียนใน `tests/run_tests.py` + isolate `export`/`meta_file` ใน Phase 2/3 runner tests
+  - Verification: `py_compile` PASS, pure-Python `batch_meta` test PASS, `audit_check.py --quick` PASS (0/0/0) ทุกไฟล์ Phase 5; headless Blender 5.2 tests รอรันบนเครื่องที่มี Blender
+- [x] Phase 6: N-Panel Batch tab + Prep (size inspector, checklist, pre-game MAT) + presets UI
+  - `addon/core/batch_size_grade.py` (Tier A candidate, 102 บรรทัด) — `grade_size`, `build_size_report`, `summarize_grades`
+  - `addon/ui/batch_size_overlay.py` (97 บรรทัด) — temporary GPU wireframe bbox overlay (`UNIFORM_COLOR`, ไม่แตะ `Object.color`)
+  - `addon/ops/batch_ui_ops.py` (255 บรรทัด) — `batch_select_object`, `batch_toggle_size_overlay`, `batch_assign_pre_gamemat`, `batch_gamemat_scan`, `batch_preset_save`, `batch_preset_delete`, `batch_dst_add_component`, `batch_dst_remove_component`, `batch_dst_assign_objects`
+  - `addon/ui/panel_batch.py` (312 บรรทัด) — declarative N-Panel Batch tab (Run/Cancel, Prep, Game MAT DB, Presets, S1–S9 + Meta Inspector tags, Results fallback)
+  - Wiring: `addon/props.py` (`BATCH` enum index 7), `addon/ui/panel_n.py` (`_TOOL_TABS`, `set_active_tool`, dispatch), `addon/ops/__init__.py`, `addon/ui/__init__.py`, `addon/__init__.py`
+  - `tests/test_batch_phase6.py` (4 tests) + ลงทะเบียนใน `tests/run_tests.py`
+  - Verification: `py_compile` PASS, pure-Python `batch_size_grade` test PASS, `audit_check.py --quick` PASS (0/0/0) ทุกไฟล์ Phase 6; headless Blender 5.2 tests รอรันบนเครื่องที่มี Blender
+- [x] Phase 7: PySide6 Batch Result window + refresh-in-place
+  - `addon/ui/batch_result_window.py` (258 บรรทัด) — singleton PySide6 window, `extract_error_lines`, `format_report_summary`, `format_error_clipboard`, `show_batch_result`, `on_batch_finished`, `fdt.batch_open_results`
+  - Wiring: `addon/ui/panel_batch.py` (ปุ่ม Open Results), `addon/ui/__init__.py` (register/unregister), `addon/__init__.py` (`_RELOAD_ORDER`)
+  - `tests/test_batch_phase7.py` (3 tests) + ลงทะเบียนใน `tests/run_tests.py`
+  - Verification: `py_compile` PASS, `audit_check.py --quick` PASS (0/0/0) ทุกไฟล์ Phase 7; headless Blender 5.2 tests รอรันบนเครื่องที่มี Blender
+- [~] Phase 8: Tests (headless Blender), Audit (static/AST/IP/modularity), เอกสาร Obsidian
+  - Static Audit (full mode): **31/31 Batch v3 files PASS (0 BLOCKER)**; แก้ `BLOCKER` 2 จุดใน `tests/test_batch_phase1.py` (line 211, 293) แล้วผ่าน 0/0/0
+  - Noted `MAJOR`: `batch_steps.py:30` (`create_backup_copy` — false positive จากคำว่า `copy`), `batch_bake.py` (538 บรรทัด > 500 soft target, < 1000 hard limit)
+  - Pure-Python checks: `batch_meta`, `batch_size_grade`, `batch_result_window` formatting → **PASS**
+  - รอ `PENDING_USER_CHECK`: รัน `tests/run_tests.py` + ตรวจ UI/Overlay/PySide6 window ใน Blender 5.2 จริง ก่อนเข้า Stage 4 (Obsidian docs)
 
 ## ข้อสรุปจากการสัมภาษณ์ (LOCKED — Gate 1)
 

@@ -18,6 +18,9 @@ def _set_steps(props, enabled: dict) -> None:
         "gen_convex",
         "lod",
         "mesh_cleanup",
+        "bake_mlod",
+        "export",
+        "meta_file",
     ):
         getattr(props, sub).enabled = bool(enabled.get(sub, False))
 
@@ -26,7 +29,8 @@ def test_batch_registry_includes_s04_s05_s06() -> None:
     props = bpy.context.scene.fdt_batch
     _reset_batch_props()
     try:
-        assert [step.step_id for step in batch.STEPS] == [
+        step_ids = [step.step_id for step in batch.STEPS]
+        assert step_ids[:6] == [
             "s01",
             "s02",
             "s03",

@@ -24,6 +24,9 @@ def test_batch_runner_timer_state_machine_and_cancel() -> None:
     props.gen_convex.enabled = False
     props.lod.enabled = False
     props.mesh_cleanup.enabled = False
+    props.bake_mlod.enabled = False
+    props.export.enabled = False
+    props.meta_file.enabled = False
     obj_a = _make_quad_object("FDT_RunA", ("UVMap0", "UVMap1"))
     obj_b = _make_quad_object("FDT_RunB", ("UVMap0", "UVMap1"))
     events: list[dict] = []
@@ -129,6 +132,9 @@ def test_batch_runner_step_major_order() -> None:
     props.gen_convex.enabled = False
     props.lod.enabled = False
     props.mesh_cleanup.enabled = False
+    props.bake_mlod.enabled = False
+    props.export.enabled = False
+    props.meta_file.enabled = False
     obj_a = _make_quad_object("FDT_OrderA", ("UVMap0", "UVMap1"))
     obj_b = _make_quad_object("FDT_OrderB", ("UVMap0", "UVMap1"))
     events: list[dict] = []

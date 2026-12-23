@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import bpy
 
-from ..core import batch
+from ..core import batch, batch_export, batch_meta
 
 
 def _settings(context):
@@ -81,10 +81,38 @@ class FDT_OT_batch_clear_report(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class FDT_OT_batch_meta_tag(bpy.types.Operator):
+    bl_idname = "fdt.batch_meta_tag"
+    bl_label = "Tag Meta File"
+    bl_description = "Add a missing tag to one collection's .xob.meta file"
+
+    collection_name: bpy.props.StringProperty(name="Collection", default="")
+    tag_key: bpy.props.EnumProperty(
+        name="Tag",
+        items=(
+            (batch_meta.TAG_SIMPLYGON, "Simplygon", 'Add Tags "simplygon"'),
+            (
+                batch_meta.TAG_HIERARCHY,
+                "Export Scene Hierarchy",
+                "Add ExportSceneHierarchy 1",
+            ),
+        ),
+        default=batch_meta.TAG_SIMPLYGON,
+    )
+
+    def execute(self, context):
+        props = _settings(context)
+        ok, message = batch_export.tag_collection_meta(props, self.collection_name, self.tag_key)
+        self.report({"INFO"} if ok else {"ERROR"}, message)
+        _tag_redraw(context)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
 CLASSES = (
     FDT_OT_batch_run,
     FDT_OT_batch_cancel,
     FDT_OT_batch_clear_report,
+    FDT_OT_batch_meta_tag,
 )
 
 

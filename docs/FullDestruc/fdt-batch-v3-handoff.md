@@ -1,10 +1,10 @@
 # FullDestruc Batch v3 — Context Handoff (สำหรับ /compact)
 
 ## สถานะล่าสุด (2026-12-23)
-- Gate 1 = อนุมัติแล้ว, Gate 2 = ผ่านแล้ว, **Stage 2B: Phase 1–3 เสร็จสมบูรณ์** (ยังไม่ commit, working tree มีไฟล์ใหม่/แก้)
-- 工作计划/Progress ledger: `C:\Users\saetanpee\.opencode\plan\fdt-batch-v3-plan.md`
+- Gate 1 = อนุมัติแล้ว, Gate 2 = ผ่านแล้ว, **Stage 2B: Phase 1–7 เสร็จสมบูรณ์** (ยังไม่ commit Phase 4–7, รอรัน headless Blender 5.2 tests สำหรับ Phase 4–7 บนเครื่องที่มี Blender)
+- 工作计划/Progress ledger: `docs/FullDestruc/fdt-batch-v3-plan.md`
 - Stage 2A: ไม่มี `gallery.config.json` → Tier A เก็บเป็นโมดูลใน addon ก่อน
-- **ขั้นถัดไป: Phase 4** — S7 Bake MLOD refactor (ไม่มี external material registration) + Re-Bake TEXTURE จาก Source Bake
+- **ขั้นถัดไป: Phase 8** — Isolated Audit (Stage 3) + Tests (headless Blender) + เอกสาร Obsidian (Stage 4)
 
 ## Repo / Target
 - Repo: `D:\backup\github\FullDestruc_Tool` (branch main, HEAD `10f839d`)

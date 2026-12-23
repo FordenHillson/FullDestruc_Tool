@@ -9,6 +9,7 @@ from ..core.session import load_session_readonly, normalize_rgba
 from ..ops import apple_bite_ops
 from ..ops.material_picker import draw_cut_material_row
 from . import icons
+from .panel_batch import draw_batch as draw_batch_section
 from .panel_damage import draw_damage as draw_damage_section
 from .panel_rebar import draw as draw_rebar_section
 from .panel_fracture import draw_fracture as draw_fracture_section
@@ -26,6 +27,7 @@ _TOOL_TABS: tuple[tuple[str, str, str], ...] = (
     ("REBAR", "tool_rebar", "MOD_CURVE"),
     ("NAMING", "rename_pen", "SORTALPHA"),
     ("CLEANUP", "tool_cleanup", "BRUSH_DATA"),
+    ("BATCH", "", "EXPORT"),
 )
 
 
@@ -292,6 +294,7 @@ class FDT_OT_set_active_tool(bpy.types.Operator):
             ("REBAR", "Rebar", "Concrete Rebars"),
             ("NAMING", "Naming", "Set Name ID / Validate Name / Merge / Type View"),
             ("CLEANUP", "Cleanup", "Cleanup tools"),
+            ("BATCH", "Batch", "Batch pipeline S1-S9, Prep, Game MAT & Presets"),
         ],
         default="APPLE_BITE",
     )
@@ -516,6 +519,11 @@ class FDT_PT_main_panel(bpy.types.Panel):
             hdr = detail.row(align=True)
             hdr.label(text="Cleanup", **icons.icon_kw("tool_cleanup", "BRUSH_DATA"))
             draw_cleanup_section(detail, context)
+
+        elif active == "BATCH":
+            hdr = detail.row(align=True)
+            hdr.label(text="Batch Pipeline", icon="EXPORT")
+            draw_batch_section(detail, context)
 
     def _draw_step1_idle(self, layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
         info = apple_bite.detect_step1_action(context)

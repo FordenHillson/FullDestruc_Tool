@@ -44,6 +44,10 @@ import test_batch_phase2
 import test_batch_phase2_runner
 import test_batch_phase3
 import test_batch_phase3_runner
+import test_batch_phase4
+import test_batch_phase5
+import test_batch_phase6
+import test_batch_phase7
 import test_damage
 import test_rebar
 import test_rebar_debris
@@ -59,6 +63,10 @@ SUITES = (
     ("batch_phase2_runner", test_batch_phase2_runner),
     ("batch_phase3", test_batch_phase3),
     ("batch_phase3_runner", test_batch_phase3_runner),
+    ("batch_phase4", test_batch_phase4),
+    ("batch_phase5", test_batch_phase5),
+    ("batch_phase6", test_batch_phase6),
+    ("batch_phase7", test_batch_phase7),
     ("damage", test_damage),
     ("rebar", test_rebar),
     ("rebar_debris", test_rebar_debris),

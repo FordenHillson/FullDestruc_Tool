@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from . import batch_cleanup, batch_convex, batch_lod, batch_steps
+from . import batch_bake, batch_cleanup, batch_convex, batch_export, batch_lod, batch_steps
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,9 @@ STEPS: tuple[StepDef, ...] = (
     StepDef("s04", "S4  Generate Convex", "gen_convex", batch_convex.step_gen_convex),
     StepDef("s05", "S5  Generate LOD", "lod", batch_lod.step_generate_lod),
     StepDef("s06", "S6  Mesh Cleanup", "mesh_cleanup", batch_cleanup.step_mesh_cleanup),
+    StepDef("s07", "S7  Bake MLOD", "bake_mlod", batch_bake.step_bake_mlod),
+    StepDef("s08", "S8  Export", "export", batch_export.step_export),
+    StepDef("s09", "S9  Meta Inspector", "meta_file", batch_export.step_meta_inspector),
 )
 STEP_BY_ID = {step.step_id: step for step in STEPS}
 

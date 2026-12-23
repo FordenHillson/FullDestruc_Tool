@@ -578,6 +578,7 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
             ("BRICK", "Brick", "Generate bricks with Bricks_Node", "MOD_BUILD", 4),
             ("FRACTURE", "Fracture", "Break into pieces with Cell Fracture + Roughness", "MOD_EXPLODE", 5),
             ("DAMAGE", "Damage", "Add game-ready concrete edge chipping, corner breaks, spalling and cracks", "MOD_DECIM", 6),
+            ("BATCH", "Batch", "Batch pipeline S1-S9, Prep, Game MAT & Presets", "EXPORT", 7),
         ],
         default="APPLE_BITE",
     )

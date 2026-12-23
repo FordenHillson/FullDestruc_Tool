@@ -48,10 +48,12 @@ def _reset_batch_props() -> None:
     props.gen_convex.enabled = False
     props.lod.enabled = False
     props.mesh_cleanup.enabled = False
-    props.bake_mlod.enabled = True
+    props.bake_mlod.enabled = False
     props.bake_mlod.use_custom_bake_path = False
     props.bake_mlod.custom_bake_path = ""
+    props.export.enabled = False
     props.export.export_path = ""
+    props.meta_file.enabled = False
     props.report_json = ""
     props.last_error = ""
     props.is_running = False

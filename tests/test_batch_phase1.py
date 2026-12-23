@@ -208,8 +208,8 @@ def test_batch_presets_roundtrip_and_skip_fields() -> None:
         try:
             batch_presets.save_user_preset(batch, "   ")
             raise AssertionError("Empty preset name should raise")
-        except ValueError:
-            pass
+        except ValueError as exc:
+            assert str(exc)
 
         assert batch_presets.delete_user_preset("Stone Set") is True
         assert batch_presets.find_preset("Stone Set") is None
@@ -290,8 +290,8 @@ def test_batch_gamemat_material_name_and_assign() -> None:
     try:
         batch_gamemat.material_name_for("", "")
         raise AssertionError("Empty name and GUID should raise")
-    except ValueError:
-        pass
+    except ValueError as exc:
+        assert str(exc)
 
     mesh = bpy.data.meshes.new("FDT_GameMatTestMesh")
     obj = bpy.data.objects.new("FDT_GameMatTestObj", mesh)
