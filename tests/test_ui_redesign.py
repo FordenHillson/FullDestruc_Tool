@@ -29,7 +29,6 @@ def test_u01_custom_icons_exist_and_are_64x64_png() -> None:
         "tool_apple_bite",
         "tool_rebar",
         "tool_cleanup",
-        "tool_batch",
         "add_box",
         "use_mesh",
         "draw_pen",

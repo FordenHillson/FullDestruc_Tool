@@ -409,8 +409,8 @@ def test_e13_main_panel_has_tool_rail_on_the_left() -> None:
 
         assert all(bool(ico) for ico, _op in layout.tool_ops), layout.tool_ops
         tools = [op.tool for _icon, op in layout.tool_ops]
-        assert tools == ["APPLE_BITE", "REBAR", "CLEANUP", "BATCH"], tools
-        assert [op.depress for _icon, op in layout.tool_ops] == [False, True, False, False]
+        assert tools == ["APPLE_BITE", "FRACTURE", "DAMAGE", "BRICK", "REBAR", "NAMING", "CLEANUP"], tools
+        assert [op.depress for _icon, op in layout.tool_ops] == [False, False, False, False, True, False, False]
         assert "fdt.rebar_create" in layout.op_ids
         assert "fdt.applebite_smart_start" not in layout.op_ids
         # Engine belongs to Apple Bite Settings popover only — never floats above Rebar.

@@ -171,13 +171,6 @@ def draw_tool_cleanup() -> Image.Image:
     return img
 
 
-def draw_tool_batch() -> Image.Image:
-    img, d = _new_canvas()
-    for y in (52, 114, 176):
-        d.rounded_rectangle((40, y, 216, y + 34), radius=12, fill=SLATE)
-    return img
-
-
 def draw_tool_damage() -> Image.Image:
     img, d = _new_canvas()
     # Concrete block silhouette with jagged amber chipped corner & crack line
@@ -415,7 +408,6 @@ GENERATORS = {
     "tool_apple_bite": draw_tool_apple_bite,
     "tool_rebar": draw_tool_rebar,
     "tool_cleanup": draw_tool_cleanup,
-    "tool_batch": draw_tool_batch,
     "tool_damage": draw_tool_damage,
     "add_box": draw_add_box,
     "use_mesh": draw_use_mesh,
