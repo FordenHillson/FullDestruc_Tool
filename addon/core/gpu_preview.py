@@ -273,6 +273,76 @@ def _find_pbr_group_tree(mat: bpy.types.Material):
     return None, None
 
 
+# Custom (EBT-generated) PBR shader nodes. These are opaque ShaderNodeCustomGroup
+# nodes whose per-channel texture inputs are each fed by a texture node carrying
+# the real `.image`; they are only introspectable when the external shader addon
+# is registered (which it is in any session that opened one of these .blends).
+_CUSTOM_PBR_MULTI_ID = "EBT_NODE_mat_pbr_multi"
+_CUSTOM_PBR_BASIC_ID = "EBT_NODE_mat_pbr_basic"
+
+
+def _find_pbr_custom_node(mat: bpy.types.Material):
+    """Locate a custom MatPBRMulti / MatPBRBasic shader node in the material's top-level tree."""
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return None
+    for n in nt.nodes:
+        if str(getattr(n, "bl_idname", "")) in (_CUSTOM_PBR_MULTI_ID, _CUSTOM_PBR_BASIC_ID):
+            return n
+    return None
+
+
+def _closure_socket_image(nt, node, socket_name: str):
+    """Resolve the real Image behind a custom node's CLOSURE input socket.
+
+    Follows the link to the feeding texture node and reads its `.image`
+    property (one extra hop through a pass-through wrapper node is tolerated).
+    """
+    if nt is None or node is None:
+        return None
+    sock = node.inputs.get(socket_name)
+    if sock is None or not getattr(sock, "is_linked", False) or not sock.links:
+        return None
+    cur = sock.links[0].from_node
+    for _hop in range(2):
+        if cur is None:
+            return None
+        img = getattr(cur, "image", None)
+        if _is_candidate_image(img):
+            return img
+        fwd = None
+        for i in getattr(cur, "inputs", ()):
+            if getattr(i, "is_linked", False) and i.links:
+                fwd = i.links[0].from_node
+                break
+        if fwd is None or fwd is cur or fwd is node:
+            return None
+        cur = fwd
+    return None
+
+
+def _read_uv_transform_custom(node, base: str) -> tuple[float, float, float, float, float]:
+    """Read `(TilingU, TilingV, OffsetU, OffsetV, Rotation_rad)` from a custom node's
+    flat UV-transform sockets named `{base} Tiling U` / `{base} Rotation` (degrees).
+    Returns identity when the `{base}` enable flag (BOOLEAN) is off.
+    """
+    if node is None:
+        return (1.0, 1.0, 0.0, 0.0, 0.0)
+    en = node.inputs.get(base)
+    if en is not None and en.type == "BOOLEAN":
+        try:
+            if not bool(en.default_value):
+                return (1.0, 1.0, 0.0, 0.0, 0.0)
+        except Exception:
+            pass
+    tu = _read_float_input(node, f"{base} Tiling U", 1.0)
+    tv = _read_float_input(node, f"{base} Tiling V", 1.0)
+    ou = _read_float_input(node, f"{base} Offset U", 0.0)
+    ov = _read_float_input(node, f"{base} Offset V", 0.0)
+    rot_deg = _read_float_input(node, f"{base} Rotation", 0.0)
+    return (tu, tv, ou, ov, math.radians(rot_deg))
+
+
 def _read_float_input(node, name: str, default: float) -> float:
     if node is None:
         return float(default)
@@ -388,23 +458,32 @@ def _try_resolve_pbr_multimat(mat: bpy.types.Material, has_uv1: bool) -> dict | 
     can be located at all — in that case the caller falls back to the generic
     resolver instead of rendering an all-None (white fallback) descriptor.
     """
-    inner_nt, main = _find_pbr_group_tree(mat)
-    if inner_nt is None or main is None:
-        return None
-    main_tree_name = str(getattr(main.node_tree, "name", ""))
-    if not main_tree_name.startswith("MatPBRMulti"):
-        return None
+    custom = _find_pbr_custom_node(mat)
+    is_custom = custom is not None and str(getattr(custom, "bl_idname", "")) == _CUSTOM_PBR_MULTI_ID
+    if is_custom:
+        # Custom-node layout: per-channel CLOSURE inputs fed by texture nodes.
+        nt = getattr(mat, "node_tree", None)
+        bcr_imgs = [_closure_socket_image(nt, custom, f"BCR_{i}") for i in (1, 2, 3, 4)]
+        mask_img = _closure_socket_image(nt, custom, "Mask Map")
+        mcr_img = _closure_socket_image(nt, custom, "Global MCR Map")
+    else:
+        inner_nt, main = _find_pbr_group_tree(mat)
+        if inner_nt is None or main is None:
+            return None
+        main_tree_name = str(getattr(main.node_tree, "name", ""))
+        if not main_tree_name.startswith("MatPBRMulti"):
+            return None
 
-    # Layer texture nodes live in the wrapper tree in the standard layout, but
-    # some variants keep them inside the Main group tree — search both.
-    search_trees = [inner_nt, getattr(main, "node_tree", None)]
-    bcr_imgs = [_get_layer_image(search_trees, i) for i in (1, 2, 3, 4)]
-    mask_img = _get_tex_image_by_name(inner_nt, "MaskMap") or _get_tex_image_by_name(
-        getattr(main, "node_tree", None), "MaskMap"
-    )
-    mcr_img = _get_tex_image_by_name(inner_nt, "GlobalMCRMap") or _get_tex_image_by_name(
-        getattr(main, "node_tree", None), "GlobalMCRMap"
-    )
+        # Layer texture nodes live in the wrapper tree in the standard layout, but
+        # some variants keep them inside the Main group tree — search both.
+        search_trees = [inner_nt, getattr(main, "node_tree", None)]
+        bcr_imgs = [_get_layer_image(search_trees, i) for i in (1, 2, 3, 4)]
+        mask_img = _get_tex_image_by_name(inner_nt, "MaskMap") or _get_tex_image_by_name(
+            getattr(main, "node_tree", None), "MaskMap"
+        )
+        mcr_img = _get_tex_image_by_name(inner_nt, "GlobalMCRMap") or _get_tex_image_by_name(
+            getattr(main, "node_tree", None), "GlobalMCRMap"
+        )
 
     # CRITICAL: structure matched but no images found -> do NOT emit a
     # zero-texture descriptor (the GPU shader would sample the white fallback
@@ -416,8 +495,12 @@ def _try_resolve_pbr_multimat(mat: bpy.types.Material, has_uv1: bool) -> dict | 
     # If DLL is still v130 (before Blender restart), we don't have UVMap1 yet -> safe Layer 1 fallback with Color_1 tint!
     if not has_uv1 or _get_multimat_shader() is None:
         img1 = bcr_imgs[0]
-        c1 = _read_rgba_input(main, "Color_1", (1.0, 1.0, 1.0, 1.0))
-        tu, tv, ou, ov, _ = _read_uv_transform_group(inner_nt, "UVTransform_1")
+        if is_custom:
+            c1 = _read_rgba_input(custom, "Color_1", (1.0, 1.0, 1.0, 1.0))
+            tu, tv, ou, ov, _ = _read_uv_transform_custom(custom, "UV Transform_1")
+        else:
+            c1 = _read_rgba_input(main, "Color_1", (1.0, 1.0, 1.0, 1.0))
+            tu, tv, ou, ov, _ = _read_uv_transform_group(inner_nt, "UVTransform_1")
         gtex, dec, fmt = _load_gpu_tex(img1) if img1 is not None else (None, False, "")
         return {
             "kind": "BASIC",
@@ -447,43 +530,66 @@ def _try_resolve_pbr_multimat(mat: bpy.types.Material, has_uv1: bool) -> dict | 
     mask_tex, _, _ = _load_gpu_tex(mask_img) if mask_img is not None else (None, False, "")
     mcr_tex, _, _ = _load_gpu_tex(mcr_img) if mcr_img is not None else (None, False, "")
 
-    c1 = _read_rgba_input(main, "Color_1", (1.0, 1.0, 1.0, 1.0))
-    c2 = _read_rgba_input(main, "Color_2", (1.0, 1.0, 1.0, 1.0))
-    c3 = _read_rgba_input(main, "Color_3", (1.0, 1.0, 1.0, 1.0))
-    c4 = _read_rgba_input(main, "Color_4", (1.0, 1.0, 1.0, 1.0))
-    gcol = _read_rgba_input(main, "Color", (1.0, 1.0, 1.0, 1.0))
+    if is_custom:
+        c1 = _read_rgba_input(custom, "Color_1", (1.0, 1.0, 1.0, 1.0))
+        c2 = _read_rgba_input(custom, "Color_2", (1.0, 1.0, 1.0, 1.0))
+        c3 = _read_rgba_input(custom, "Color_3", (1.0, 1.0, 1.0, 1.0))
+        c4 = _read_rgba_input(custom, "Color_4", (1.0, 1.0, 1.0, 1.0))
+        gcol = _read_rgba_input(custom, "Color", (1.0, 1.0, 1.0, 1.0))
+        uv1_tr = _read_uv_transform_custom(custom, "UV Transform_1")
+        uv2_tr = _read_uv_transform_custom(custom, "UV Transform_2")
+        uv3_tr = _read_uv_transform_custom(custom, "UV Transform_3")
+        uv4_tr = _read_uv_transform_custom(custom, "UV Transform_4")
+        glob_tr = _read_uv_transform_custom(custom, "Global Maps")
+        m_r_scale = _read_float_input(custom, "Mask Red Scale", 1.0)
+        m_g_scale = _read_float_input(custom, "Mask Green Scale", 1.0)
+        m_b_scale = _read_float_input(custom, "Mask Blue Scale", 1.0)
+        m_sh2 = _read_float_input(custom, "Mask Sharpness_2", 0.0)
+        m_sh3 = _read_float_input(custom, "Mask Sharpness_3", 0.0)
+        m_sh4 = _read_float_input(custom, "Mask Sharpness_4", 0.0)
+        m_off2 = _read_float_input(custom, "Mask Offset_2", 0.0)
+        m_off3 = _read_float_input(custom, "Mask Offset_3", 0.0)
+        m_off4 = _read_float_input(custom, "Mask Offset_4", 0.0)
+        mcr_mode = _read_float_input(custom, "Global MCR Mode", 0.0)
+        mcr_op = _read_float_input(custom, "MCR Opacity Blend", 1.0)
+        ov_w = _read_float_input(custom, "Overlay White Power", 1.0)
+        ov_b = _read_float_input(custom, "Overlay Black Power", 1.0)
+        mcr_br = _read_float_input(custom, "MCR Brightness", 0.0)
+        cm2 = _read_float_input(custom, "Combine Mode_2", 0.0)
+        cm3 = _read_float_input(custom, "Combine Mode_3", 0.0)
+        cm4 = _read_float_input(custom, "Combine Mode_4", 0.0)
+    else:
+        c1 = _read_rgba_input(main, "Color_1", (1.0, 1.0, 1.0, 1.0))
+        c2 = _read_rgba_input(main, "Color_2", (1.0, 1.0, 1.0, 1.0))
+        c3 = _read_rgba_input(main, "Color_3", (1.0, 1.0, 1.0, 1.0))
+        c4 = _read_rgba_input(main, "Color_4", (1.0, 1.0, 1.0, 1.0))
+        gcol = _read_rgba_input(main, "Color", (1.0, 1.0, 1.0, 1.0))
+        uv1_tr = _read_uv_transform_group(inner_nt, "UVTransform_1")
+        uv2_tr = _read_uv_transform_group(inner_nt, "UVTransform_2")
+        uv3_tr = _read_uv_transform_group(inner_nt, "UVTransform_3")
+        uv4_tr = _read_uv_transform_group(inner_nt, "UVTransform_4")
+        glob_tr = _read_uv_transform_group(inner_nt, "GlobalMapsUVTransform")
+        m_r_scale = _read_float_input(main, "MaskRedScale", 1.0)
+        m_g_scale = _read_float_input(main, "MaskGreenScale", 1.0)
+        m_b_scale = _read_float_input(main, "MaskBlueScale", 1.0)
+        m_sh2 = _read_float_input(main, "MaskSharpness_2", 0.0)
+        m_sh3 = _read_float_input(main, "MaskSharpness_3", 0.0)
+        m_sh4 = _read_float_input(main, "MaskSharpness_4", 0.0)
+        m_off2 = _read_float_input(main, "MaskOffset_2", 0.0)
+        m_off3 = _read_float_input(main, "MaskOffset_3", 0.0)
+        m_off4 = _read_float_input(main, "MaskOffset_4", 0.0)
+        mcr_mode = _read_float_input(main, "MCRMode", 0.0)
+        mcr_op = _read_float_input(main, "MCROpacityBlend", 1.0)
+        ov_w = _read_float_input(main, "OverlayWhitePower", 1.0)
+        ov_b = _read_float_input(main, "OverlayBlackPower", 1.0)
+        mcr_br = _read_float_input(main, "MCRBrightness", 0.0)
+        cm2 = _read_float_input(main, "CombineMode_2", 0.0)
+        cm3 = _read_float_input(main, "CombineMode_3", 0.0)
+        cm4 = _read_float_input(main, "CombineMode_4", 0.0)
 
-    en2 = _read_float_input(main, "Enabled_2", 1.0) if (bcr_texs[1] is not None or c2[:3] != (1.0, 1.0, 1.0)) else 0.0
-    en3 = _read_float_input(main, "Enabled_3", 1.0) if (bcr_texs[2] is not None) else 0.0
-    en4 = _read_float_input(main, "Enabled_4", 1.0) if (bcr_texs[3] is not None) else 0.0
-
-    uv1_tr = _read_uv_transform_group(inner_nt, "UVTransform_1")
-    uv2_tr = _read_uv_transform_group(inner_nt, "UVTransform_2")
-    uv3_tr = _read_uv_transform_group(inner_nt, "UVTransform_3")
-    uv4_tr = _read_uv_transform_group(inner_nt, "UVTransform_4")
-    glob_tr = _read_uv_transform_group(inner_nt, "GlobalMapsUVTransform")
-
-    m_r_scale = _read_float_input(main, "MaskRedScale", 1.0)
-    m_g_scale = _read_float_input(main, "MaskGreenScale", 1.0)
-    m_b_scale = _read_float_input(main, "MaskBlueScale", 1.0)
-
-    m_sh2 = _read_float_input(main, "MaskSharpness_2", 0.0)
-    m_sh3 = _read_float_input(main, "MaskSharpness_3", 0.0)
-    m_sh4 = _read_float_input(main, "MaskSharpness_4", 0.0)
-
-    m_off2 = _read_float_input(main, "MaskOffset_2", 0.0)
-    m_off3 = _read_float_input(main, "MaskOffset_3", 0.0)
-    m_off4 = _read_float_input(main, "MaskOffset_4", 0.0)
-
-    mcr_mode = _read_float_input(main, "MCRMode", 0.0)
-    mcr_op = _read_float_input(main, "MCROpacityBlend", 1.0)
-    ov_w = _read_float_input(main, "OverlayWhitePower", 1.0)
-    ov_b = _read_float_input(main, "OverlayBlackPower", 1.0)
-    mcr_br = _read_float_input(main, "MCRBrightness", 0.0)
-
-    cm2 = _read_float_input(main, "CombineMode_2", 0.0)
-    cm3 = _read_float_input(main, "CombineMode_3", 0.0)
-    cm4 = _read_float_input(main, "CombineMode_4", 0.0)
+    en2 = _read_float_input(custom if is_custom else main, "Enabled_2", 1.0) if (bcr_texs[1] is not None or c2[:3] != (1.0, 1.0, 1.0)) else 0.0
+    en3 = _read_float_input(custom if is_custom else main, "Enabled_3", 1.0) if (bcr_texs[2] is not None) else 0.0
+    en4 = _read_float_input(custom if is_custom else main, "Enabled_4", 1.0) if (bcr_texs[3] is not None) else 0.0
 
     # Pack 17 std140 vec4 floats (272 bytes) into GPUUniformBuf
     ubo_arr = np.array(
@@ -953,7 +1059,30 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
         _MAT_CACHE[cache_key] = mm_desc
         return mm_desc
 
-    # 2. MatPBRBasic_shader fast path
+    # 2a. Custom-node MatPBRBasic fast path (BCR Map CLOSURE input)
+    custom = _find_pbr_custom_node(mat)
+    if custom is not None and str(getattr(custom, "bl_idname", "")) == _CUSTOM_PBR_BASIC_ID:
+        bcr_img = _closure_socket_image(getattr(mat, "node_tree", None), custom, "BCR Map")
+        if bcr_img is None:
+            bcr_img = _closure_socket_image(getattr(mat, "node_tree", None), custom, "Global Layer BCR Map")
+        if bcr_img is not None:
+            col = _read_rgba_input(custom, "Color", (1.0, 1.0, 1.0, 1.0))
+            tu, tv, ou, ov, _ = _read_uv_transform_custom(custom, "Global Maps")
+            gtex, dec, fmt = _load_gpu_tex(bcr_img)
+            res = {
+                "kind": "BASIC",
+                "gtex": gtex,
+                "base_col": (col[0], col[1], col[2], 1.0),
+                "uv_xform": (tu, tv, ou, -ov),
+                "use_tex": gtex is not None,
+                "dec_srgb": dec,
+                "note": f"{mat.name} -> PBR_BASIC:{bcr_img.name} ({bcr_img.size[0]}x{bcr_img.size[1]}, fmt={fmt}, srgb_dec={dec})",
+            }
+            _MAT_CACHE[cache_key] = res
+            return res
+        # No BCRMap located -> let the generic resolver trace the real graph.
+
+    # 2b. MatPBRBasic_shader fast path
     inner_nt, main = _find_pbr_group_tree(mat)
     if inner_nt is not None and main is not None:
         main_tree_name = str(getattr(main.node_tree, "name", ""))
