@@ -1775,7 +1775,7 @@ def _draw_session_cutters_xray() -> None:
     sel_list = list(getattr(bpy.context, "selected_objects", ()) or ())
     if active_obj is not None and active_obj not in sel_list:
         sel_list.append(active_obj)
-    sel_cutters = get_selected_cutter_names() if _DISPLAY_MODE == "PIECES" else set()
+    sel_cutters = get_selected_cutter_names() if _DISPLAY_MODE in ("PIECES", "MAIN", "MAIN_WIRE") else set()
 
     # Collect selected / Edit-mode cutters directly from selection (typically 0-1 objects, O(1)!)
     edit_objs: list[bpy.types.Object] = []
@@ -2012,7 +2012,7 @@ def _rebuild_dirty_piece_wireframes(state: dict, line_shader) -> None:
     dirty.clear()
 
 
-def _draw_piece_wireframes() -> None:
+def _draw_piece_wireframes(sel_cutters: set[str] | None = None) -> None:
     """Overlay the removed/cut meshes as wireframe in their cutter zone color (lazily built)."""
     line_shader = _get_line_shader()
     if line_shader is None:
@@ -2037,8 +2037,10 @@ def _draw_piece_wireframes() -> None:
         pass
     for state in _GPU_STATE.values():
         _rebuild_dirty_piece_wireframes(state, line_shader)
-        for z_col, batch in state.get("piece_wire_buckets", {}).values():
+        for (p_cname, _bidx), (z_col, batch) in state.get("piece_wire_buckets", {}).items():
             if batch is None:
+                continue
+            if sel_cutters and p_cname not in sel_cutters:
                 continue
             line_shader.uniform_float("color", (z_col[0], z_col[1], z_col[2], 0.85))
             batch.draw(line_shader)
@@ -2093,8 +2095,16 @@ def _draw_callback() -> None:
 
         if not imposter_drawn:
             draw_rem = _DISPLAY_MODE != "PIECES"
-            draw_pieces = _DISPLAY_MODE not in ("MAIN", "MAIN_WIRE")
-            sel_cutters = get_selected_cutter_names() if _DISPLAY_MODE == "PIECES" else set()
+            is_per_cutter_mode = _DISPLAY_MODE in ("PIECES", "MAIN", "MAIN_WIRE")
+            sel_cutters = get_selected_cutter_names() if is_per_cutter_mode else set()
+
+            def _should_draw_piece(p_cname: str) -> bool:
+                if _DISPLAY_MODE == "ALL":
+                    return True
+                if _DISPLAY_MODE == "PIECES":
+                    return (not sel_cutters) or (p_cname in sel_cutters)
+                # MAIN / MAIN_WIRE: hide ONLY selected cutter(s); unselected stay solid
+                return bool(sel_cutters) and (p_cname not in sel_cutters)
 
             for state in _GPU_STATE.values():
                 mat_infos = state["materials"]
@@ -2111,53 +2121,48 @@ def _draw_callback() -> None:
                         grid_strength=0.0,
                     )
 
-                if draw_pieces:
-                    for (p_cname, _bidx), (c_col, p_subs) in state["piece_buckets"].items():
-                        if not p_subs:
-                            continue
-                        if sel_cutters and p_cname not in sel_cutters:
-                            continue
-                        if _SHOW_GRID:
-                            zt = (c_col[0], c_col[1], c_col[2], 0.22)
-                            gs = 0.65
-                        else:
-                            zt = (0.0, 0.0, 0.0, 0.0)
-                            gs = 0.0
-                        _draw_submesh_list(
-                            basic_shader,
-                            multi_shader,
-                            mvp,
-                            fallback_tex,
-                            mat_infos,
-                            p_subs,
-                            zone_tint=zt,
-                            grid_strength=gs,
-                        )
+                for (p_cname, _bidx), (c_col, p_subs) in state["piece_buckets"].items():
+                    if not p_subs or not _should_draw_piece(p_cname):
+                        continue
+                    if _SHOW_GRID:
+                        zt = (c_col[0], c_col[1], c_col[2], 0.22)
+                        gs = 0.65
+                    else:
+                        zt = (0.0, 0.0, 0.0, 0.0)
+                        gs = 0.0
+                    _draw_submesh_list(
+                        basic_shader,
+                        multi_shader,
+                        mvp,
+                        fallback_tex,
+                        mat_infos,
+                        p_subs,
+                        zone_tint=zt,
+                        grid_strength=gs,
+                    )
 
-                    for p_cname, (c_col, owned_subs) in state.get("piece_owned_chunks", {}).items():
-                        if not owned_subs:
-                            continue
-                        if sel_cutters and p_cname not in sel_cutters:
-                            continue
-                        if _SHOW_GRID:
-                            zt = (c_col[0], c_col[1], c_col[2], 0.22)
-                            gs = 0.65
-                        else:
-                            zt = (0.0, 0.0, 0.0, 0.0)
-                            gs = 0.0
-                        _draw_submesh_list(
-                            basic_shader,
-                            multi_shader,
-                            mvp,
-                            fallback_tex,
-                            mat_infos,
-                            owned_subs,
-                            zone_tint=zt,
-                            grid_strength=gs,
-                        )
+                for p_cname, (c_col, owned_subs) in state.get("piece_owned_chunks", {}).items():
+                    if not owned_subs or not _should_draw_piece(p_cname):
+                        continue
+                    if _SHOW_GRID:
+                        zt = (c_col[0], c_col[1], c_col[2], 0.22)
+                        gs = 0.65
+                    else:
+                        zt = (0.0, 0.0, 0.0, 0.0)
+                        gs = 0.0
+                    _draw_submesh_list(
+                        basic_shader,
+                        multi_shader,
+                        mvp,
+                        fallback_tex,
+                        mat_infos,
+                        owned_subs,
+                        zone_tint=zt,
+                        grid_strength=gs,
+                    )
 
             if _DISPLAY_MODE == "MAIN_WIRE":
-                _draw_piece_wireframes()
+                _draw_piece_wireframes(sel_cutters)
 
         # Pass 3: Dual-pass X-Ray Cutter Wireframes (depth-occluded against either VBO or Imposter gl_FragDepth!)
         _draw_session_cutters_xray()

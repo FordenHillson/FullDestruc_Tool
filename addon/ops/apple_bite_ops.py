@@ -1453,8 +1453,8 @@ class FDT_OT_applebite_fill_cut_caps(bpy.types.Operator):
 _VIEW_MODE_LABELS = {
     "ALL": "All — main building + cut pieces + cutters",
     "PIECES": "Piece Only — only the cut pieces of the selected cutter(s)",
-    "MAIN": "Hole Only — main building with the hole + cutters",
-    "MAIN_WIRE": "Hole + Wire — solid main building + cut pieces as cutter-colored wireframe",
+    "MAIN": "Hole Only — hide the cut piece(s) of the selected cutter(s)",
+    "MAIN_WIRE": "Hole + Wire — selected cutter(s) shown as wireframe; others stay solid",
 }
 
 
@@ -1470,8 +1470,8 @@ class FDT_OT_applebite_set_view_mode(bpy.types.Operator):
         items=[
             ("ALL", "All", "Main building + cut pieces + cutters"),
             ("PIECES", "Piece Only", "Only the cut pieces of the selected cutter(s) + cutters"),
-            ("MAIN", "Hole Only", "Only the main building with the hole + cutters"),
-            ("MAIN_WIRE", "Hole + Wire", "Main building solid + removed pieces as cutter-colored wireframe"),
+            ("MAIN", "Hole Only", "Hide only the cut piece(s) of the selected cutter(s); others stay solid"),
+            ("MAIN_WIRE", "Hole + Wire", "Show selected cutter(s) piece as wireframe; others stay solid"),
         ],
         default="ALL",
     )

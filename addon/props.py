@@ -163,10 +163,70 @@ def _on_rebar_spacing_changed(self, context):
     _on_rebar_setting_changed(self, context)
 
 
+def sync_direct_mesh_display(scene, disp_mode: str | None = None) -> None:
+    """Sync Direct Mesh piece visibility and display_type for the selected cutter(s)."""
+    from .core import gpu_preview
+    from .core.session import load_session
+
+    if scene is None:
+        return
+    if disp_mode is None:
+        settings = getattr(scene, "fdt_settings", None)
+        disp_mode = str(getattr(settings, "preview_display_mode", "ALL") or "ALL")
+    mode_u = str(disp_mode or "ALL").upper()
+
+    session = load_session(scene)
+    cols = session.get_collections() if session is not None else {}
+    res_col = cols.get("results")
+    pcs_col = cols.get("pieces")
+
+    is_per_cutter = mode_u in ("PIECES", "MAIN", "MAIN_WIRE")
+    sel_cutters = gpu_preview.get_selected_cutter_names() if is_per_cutter else set()
+
+    # MAIN_WIRE: only the selected cut piece(s) become wireframe (or all if none selected).
+    if pcs_col is not None:
+        for o in pcs_col.objects:
+            if o.type != "MESH":
+                continue
+            pc = str(o.get("fdt_piece_cutter", "") or "")
+            is_target = (not sel_cutters) or (pc in sel_cutters)
+            want_disp = "WIRE" if (mode_u == "MAIN_WIRE" and is_target) else "TEXTURED"
+            if o.display_type != want_disp:
+                try:
+                    o.display_type = want_disp
+                except Exception:
+                    pass
+
+    if not gpu_preview.is_active():
+        hide_res = mode_u == "PIECES"
+        if res_col is not None:
+            for o in res_col.objects:
+                if o.type == "MESH" and bool(o.hide_get()) != hide_res:
+                    try:
+                        o.hide_set(hide_res)
+                    except Exception:
+                        pass
+        if pcs_col is not None:
+            for o in pcs_col.objects:
+                if o.type != "MESH":
+                    continue
+                pc = str(o.get("fdt_piece_cutter", "") or "")
+                if mode_u == "PIECES":
+                    want_hide = bool(sel_cutters) and (pc not in sel_cutters)
+                elif mode_u == "MAIN":
+                    want_hide = (not sel_cutters) or (pc in sel_cutters)
+                else:
+                    want_hide = False
+                if bool(o.hide_get()) != want_hide:
+                    try:
+                        o.hide_set(want_hide)
+                    except Exception:
+                        pass
+
+
 def _on_preview_display_changed(self, context):
     """Instant 0ms display-mode & Zone Grid update (zero Rust/Boolean recompute)."""
     from .core import gpu_preview
-    from .core.session import load_session
 
     disp_mode = str(getattr(self, "preview_display_mode", "ALL") or "ALL")
     show_grid = bool(getattr(self, "show_zone_grid", True))
@@ -180,45 +240,9 @@ def _on_preview_display_changed(self, context):
     if context is None or context.scene is None:
         return
 
-    session = load_session(context.scene)
-    cols = session.get_collections() if session is not None else {}
-    res_col = cols.get("results")
-    pcs_col = cols.get("pieces")
-
-    # MAIN_WIRE: only the removed/cut pieces become wireframe; everything else stays solid.
-    want_piece_display = "WIRE" if disp_mode == "MAIN_WIRE" else "TEXTURED"
-    if pcs_col is not None:
-        for o in pcs_col.objects:
-            if o.type == "MESH" and o.display_type != want_piece_display:
-                try:
-                    o.display_type = want_piece_display
-                except Exception:
-                    pass
+    sync_direct_mesh_display(context.scene, disp_mode=disp_mode)
 
     if not gpu_preview.is_active():
-        hide_res = disp_mode == "PIECES"
-        hide_pcs = disp_mode == "MAIN"
-        if res_col is not None:
-            for o in res_col.objects:
-                if o.type == "MESH" and bool(o.hide_get()) != hide_res:
-                    try:
-                        o.hide_set(hide_res)
-                    except Exception:
-                        pass
-        if pcs_col is not None:
-            sel_cutters = gpu_preview.get_selected_cutter_names() if disp_mode == "PIECES" else set()
-            for o in pcs_col.objects:
-                if o.type == "MESH":
-                    if disp_mode == "PIECES" and sel_cutters:
-                        pc = str(o.get("fdt_piece_cutter", "") or "")
-                        want_hide = pc not in sel_cutters
-                    else:
-                        want_hide = hide_pcs
-                    if bool(o.hide_get()) != want_hide:
-                        try:
-                            o.hide_set(want_hide)
-                        except Exception:
-                            pass
         # Tag viewport redraw for direct-mesh Zone Grid overlay
         wm = getattr(bpy.context, "window_manager", None)
         if wm is not None:
@@ -604,8 +628,8 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         items=[
             ("ALL", "All", "Show main building + cut piece(s) + cutters"),
             ("PIECES", "Piece Only", "Show ONLY the cut piece(s) of the selected cutter(s) + cutters"),
-            ("MAIN", "Hole Only", "Show ONLY the main building with the cut hole + cutter box"),
-            ("MAIN_WIRE", "Hole + Wire", "Main building solid + the removed/cut pieces shown as wireframe in cutter color"),
+            ("MAIN", "Hole Only", "Hide only the cut piece(s) of the selected cutter(s); others stay solid"),
+            ("MAIN_WIRE", "Hole + Wire", "Show selected cutter(s) piece as wireframe in cutter color; others stay solid"),
         ],
         default="ALL",
         update=_on_preview_display_changed,

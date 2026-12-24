@@ -534,7 +534,8 @@ def _try_handle_imposter_drag(
     rough_names = {e.name for e in session.cutters if bool(getattr(e, "rough", False))}
     sel_cutters = (
         gpu_preview.get_selected_cutter_names()
-        if str(getattr(settings, "preview_display_mode", "ALL") or "ALL").upper() == "PIECES"
+        if str(getattr(settings, "preview_display_mode", "ALL") or "ALL").upper()
+        in ("PIECES", "MAIN", "MAIN_WIRE")
         else set()
     )
     ok = gpu_imposter.activate_imposter_drag(
@@ -791,24 +792,16 @@ def _on_depsgraph_update(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph)
                         c_obj.display_type = want_disp
 
     settings = getattr(scene, "fdt_settings", None)
-    # In Direct Mesh mode + Piece Only, keep visible pieces synced to the selected cutter(s)
+    # In Direct Mesh mode + per-cutter View modes, keep visible pieces & display_type synced to selected cutter(s)
     if (
         settings is not None
         and not gpu_preview.is_active()
-        and getattr(settings, "preview_display_mode", "ALL") == "PIECES"
+        and str(getattr(settings, "preview_display_mode", "ALL") or "ALL").upper()
+        in ("PIECES", "MAIN", "MAIN_WIRE")
     ):
-        sel_cutters = gpu_preview.get_selected_cutter_names()
-        pcs_col = cols.get("pieces")
-        if pcs_col is not None:
-            for o in pcs_col.objects:
-                if o.type == "MESH":
-                    pc = str(o.get("fdt_piece_cutter", "") or "")
-                    want_hide = bool(sel_cutters) and (pc not in sel_cutters)
-                    if bool(o.hide_get()) != want_hide:
-                        try:
-                            o.hide_set(want_hide)
-                        except Exception:
-                            pass
+        from ..props import sync_direct_mesh_display
+
+        sync_direct_mesh_display(scene)
 
     if settings is None or getattr(settings, "boolean_solver", "") != "RUST":
         if adopted:

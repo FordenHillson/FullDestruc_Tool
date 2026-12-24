@@ -759,13 +759,10 @@ def _get_composite_shader():
 
                 bool is_hit = (best_layer < 999999);
                 if (disp_mode == 1) {
-                    // MAIN / MAIN_WIRE: hide pixels inside any active cutter
-                    if (is_hit) {
+                    // MAIN / MAIN_WIRE: hide pixels inside selected cutter(s) only
+                    if (is_hit && hit_sel) {
                         discard;
                     }
-                    gl_FragDepth = d;
-                    fragColor = vec4(base_c.rgb, 1.0);
-                    return;
                 }
                 if (disp_mode == 2) {
                     // PIECES: show only pixels inside selected zone cutter(s)
