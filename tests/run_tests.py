@@ -49,6 +49,7 @@ import test_batch_phase5
 import test_batch_phase6
 import test_batch_phase7
 import test_damage
+import test_gpu_material
 import test_rebar
 import test_rebar_debris
 import test_rebar_generate
@@ -68,6 +69,7 @@ SUITES = (
     ("batch_phase6", test_batch_phase6),
     ("batch_phase7", test_batch_phase7),
     ("damage", test_damage),
+    ("gpu_material", test_gpu_material),
     ("rebar", test_rebar),
     ("rebar_debris", test_rebar_debris),
     ("rebar_generate", test_rebar_generate),

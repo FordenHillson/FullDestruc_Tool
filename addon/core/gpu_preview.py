@@ -1,9 +1,9 @@
-"""Direct Multi-Material & Enfusion MatPBRMulti Textured GPU Viewport Renderer (`POST_VIEW`).
+"""Direct Multi-Material & PBR Game-Shader Textured GPU Viewport Renderer (`POST_VIEW`).
 
 Renders the building's REAL textures directly on the GPU at 60-144+ FPS with zero switching:
-- Enfusion `MatPBRMulti_shader` (4 BCR layers on UVMap0 with Color_1..4 + UVTransform_1..4,
+- `MatPBRMulti_shader` game materials (4 BCR layers on UVMap0 with Color_1..4 + UVTransform_1..4,
   blended via MaskMap on UVMap1 + GlobalMCRMap BlendOverlay3Power/MCRMultiply on UVMap1)
-- Enfusion `MatPBRBasic_shader` & standard Blender Principled BSDF / Cut Face materials
+- `MatPBRBasic_shader` & standard Blender Principled BSDF / Cut Face materials
 - Crisp World-Space Zone Grid + subtle Zone tint on cut pieces
 """
 
@@ -233,26 +233,43 @@ def _load_gpu_tex(img) -> tuple[object | None, bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Enfusion MatPBRMulti / MatPBRBasic Extraction
+# PBR Game-Shader (MatPBRMulti / MatPBRBasic) Extraction
 # ---------------------------------------------------------------------------
 
+_PBR_TREE_NAME_PREFIXES = ("MatPBRMulti", "MatPBRBasic")
 
-def _find_enfusion_inner_tree(mat: bpy.types.Material):
-    """Unwrap Enfusion's 1-node outer Group wrapper (`Shader Nodetree -> Group`) if present."""
+
+def _find_pbr_group_tree(mat: bpy.types.Material):
+    """Locate the PBR game-shader group node inside the material's node tree.
+
+    Returns `(tree_containing_main, main_group_node)` — the tree the layer
+    texture/UV-transform nodes live in, plus the `Main` group node itself.
+    Walks nested group wrappers up to 3 levels deep (robust against extra
+    wrapper layers around the standard `Shader Nodetree -> Group` structure).
+    """
     nt = getattr(mat, "node_tree", None)
     if nt is None:
         return None, None
-    # Direct Main node
-    main = nt.nodes.get("Main")
-    if main is not None and main.type == "GROUP" and getattr(main, "node_tree", None) is not None:
-        return nt, main
-    # 1-level wrapper group (standard EBT material structure)
-    for n in nt.nodes:
-        if n.type == "GROUP" and getattr(n, "node_tree", None) is not None:
-            sub = n.node_tree
-            sub_main = sub.nodes.get("Main")
-            if sub_main is not None and sub_main.type == "GROUP" and getattr(sub_main, "node_tree", None) is not None:
-                return sub, sub_main
+    queue = [nt]
+    seen = {id(nt)}
+    for _level in range(3):
+        next_queue: list = []
+        for tree in queue:
+            main = tree.nodes.get("Main")
+            if (
+                main is not None
+                and main.type == "GROUP"
+                and getattr(main, "node_tree", None) is not None
+                and str(getattr(main.node_tree, "name", "")).startswith(_PBR_TREE_NAME_PREFIXES)
+            ):
+                return tree, main
+            for n in tree.nodes:
+                if n.type == "GROUP":
+                    sub = getattr(n, "node_tree", None)
+                    if sub is not None and id(sub) not in seen:
+                        seen.add(id(sub))
+                        next_queue.append(sub)
+        queue = next_queue
     return None, None
 
 
@@ -282,7 +299,7 @@ def _read_rgba_input(node, name: str, default=(1.0, 1.0, 1.0, 1.0)) -> tuple[flo
 
 
 def _read_uv_transform_group(nt, node_name: str) -> tuple[float, float, float, float, float]:
-    """Read `(TilingU, TilingV, OffsetU, OffsetV, Rotation_rad)` from an Enfusion `MapUVTransform` node."""
+    """Read `(TilingU, TilingV, OffsetU, OffsetV, Rotation_rad)` from a `MapUVTransform` node."""
     nd = nt.nodes.get(node_name)
     if nd is None:
         return (1.0, 1.0, 0.0, 0.0, 0.0)
@@ -295,6 +312,8 @@ def _read_uv_transform_group(nt, node_name: str) -> tuple[float, float, float, f
 
 
 def _get_tex_image_by_name(nt, node_name: str):
+    if nt is None:
+        return None
     nd = nt.nodes.get(node_name)
     if nd is not None and nd.type == "TEX_IMAGE":
         img = getattr(nd, "image", None)
@@ -303,23 +322,96 @@ def _get_tex_image_by_name(nt, node_name: str):
     return None
 
 
-def _try_resolve_enfusion_multimat(mat: bpy.types.Material, has_uv1: bool) -> dict | None:
-    """Detect Enfusion `MatPBRMulti_shader` and build a cached 6-sampler GPU descriptor."""
-    inner_nt, main = _find_enfusion_inner_tree(mat)
+_BCRMAP_NAME_RE = re.compile(r"^(?:bcr(?:map)?|albedo|base(?:color)?)$", re.IGNORECASE)
+
+
+def _get_bcrmap_image(trees):
+    """Locate the primary BCR/albedo image of a `MatPBRBasic` material across the given trees."""
+    for tree in trees:
+        if tree is None:
+            continue
+        img = _get_tex_image_by_name(tree, "BCRMap")
+        if img is not None:
+            return img
+    for tree in trees:
+        if tree is None:
+            continue
+        for nd in tree.nodes:
+            if nd.type != "TEX_IMAGE" or not _BCRMAP_NAME_RE.match(str(getattr(nd, "name", ""))):
+                continue
+            img = getattr(nd, "image", None)
+            if _is_candidate_image(img):
+                return img
+    return None
+
+
+def _layer_image_pattern(layer_idx: int) -> re.Pattern:
+    """Regex matching image-node names for a given PBR layer (1-based), e.g. `BCR_1`, `BCRMap 1`, `Layer1`."""
+    return re.compile(
+        r"^(?:bcr(?:map)?|albedo|base(?:color)?|color|layer)[\s_\-.]*"
+        + str(layer_idx)
+        + r"(?:[\s_\-.]*(?:d|t|tga|png|jpg|exr|hdr))?$",
+        re.IGNORECASE,
+    )
+
+
+def _get_layer_image(trees, layer_idx: int):
+    """Find the layer-`layer_idx` BCR/albedo image across the given node trees.
+
+    Tries the canonical exact node name first, then falls back to a name
+    pattern scan (handles renamed nodes / extra wrapper layouts).
+    """
+    for tree in trees:
+        if tree is None:
+            continue
+        img = _get_tex_image_by_name(tree, f"BCR_{layer_idx}")
+        if img is not None:
+            return img
+    pat = _layer_image_pattern(layer_idx)
+    for tree in trees:
+        if tree is None:
+            continue
+        for nd in tree.nodes:
+            if nd.type != "TEX_IMAGE":
+                continue
+            if pat.match(str(getattr(nd, "name", ""))):
+                img = getattr(nd, "image", None)
+                if _is_candidate_image(img):
+                    return img
+    return None
+
+
+def _try_resolve_pbr_multimat(mat: bpy.types.Material, has_uv1: bool) -> dict | None:
+    """Detect a `MatPBRMulti_shader` game material and build a cached 6-sampler GPU descriptor.
+
+    Returns None when the structure is not recognized OR when no layer images
+    can be located at all — in that case the caller falls back to the generic
+    resolver instead of rendering an all-None (white fallback) descriptor.
+    """
+    inner_nt, main = _find_pbr_group_tree(mat)
     if inner_nt is None or main is None:
         return None
     main_tree_name = str(getattr(main.node_tree, "name", ""))
     if not main_tree_name.startswith("MatPBRMulti"):
         return None
 
-    bcr_imgs = [
-        _get_tex_image_by_name(inner_nt, "BCR_1"),
-        _get_tex_image_by_name(inner_nt, "BCR_2"),
-        _get_tex_image_by_name(inner_nt, "BCR_3"),
-        _get_tex_image_by_name(inner_nt, "BCR_4"),
-    ]
-    mask_img = _get_tex_image_by_name(inner_nt, "MaskMap")
-    mcr_img = _get_tex_image_by_name(inner_nt, "GlobalMCRMap")
+    # Layer texture nodes live in the wrapper tree in the standard layout, but
+    # some variants keep them inside the Main group tree — search both.
+    search_trees = [inner_nt, getattr(main, "node_tree", None)]
+    bcr_imgs = [_get_layer_image(search_trees, i) for i in (1, 2, 3, 4)]
+    mask_img = _get_tex_image_by_name(inner_nt, "MaskMap") or _get_tex_image_by_name(
+        getattr(main, "node_tree", None), "MaskMap"
+    )
+    mcr_img = _get_tex_image_by_name(inner_nt, "GlobalMCRMap") or _get_tex_image_by_name(
+        getattr(main, "node_tree", None), "GlobalMCRMap"
+    )
+
+    # CRITICAL: structure matched but no images found -> do NOT emit a
+    # zero-texture descriptor (the GPU shader would sample the white fallback
+    # texture and the whole building renders white). Let the generic resolver
+    # trace the actual node graph instead.
+    if all(img is None for img in bcr_imgs) and mask_img is None and mcr_img is None:
+        return None
 
     # If DLL is still v130 (before Blender restart), we don't have UVMap1 yet -> safe Layer 1 fallback with Color_1 tint!
     if not has_uv1 or _get_multimat_shader() is None:
@@ -334,7 +426,7 @@ def _try_resolve_enfusion_multimat(mat: bpy.types.Material, has_uv1: bool) -> di
             "uv_xform": (tu, tv, ou, -ov),
             "use_tex": gtex is not None,
             "dec_srgb": dec,
-            "note": f"{mat.name} -> ENF_L1:{img1.name if img1 else 'None'} (restart Blender for full 4-layer UVMap1 MultiMat)",
+            "note": f"{mat.name} -> PBR_L1:{img1.name if img1 else 'None'} (restart Blender for full 4-layer UVMap1 MultiMat)",
         }
 
     # Load all 6 GPU textures once (cached in _MAT_CACHE)
@@ -790,6 +882,51 @@ def _find_color_image_in_tree(node_tree, mat_name: str):
     return best_img, best_tint, best_uv, cand_str
 
 
+def _avg_image_color(img) -> tuple[float, float, float] | None:
+    """Approximate average sRGB color of an image (downsampled) for clay-like fallbacks."""
+    try:
+        w = int(img.size[0])
+        h = int(img.size[1])
+        if w < 1 or h < 1 or w * h > 16_000_000:  # cap ~4K: avoid forcing huge decodes
+            return None
+        px = img.pixels  # indexed access only — no full-array copy
+        n = len(px)
+        if n < 4:
+            return None
+        step = max(1, max(w, h) // 16)
+        count = 0
+        r = g = b = 0.0
+        for y in range(0, h, step):
+            row_off = y * w * 4
+            for x in range(0, w, step):
+                i = row_off + x * 4
+                if i + 3 >= n:
+                    continue
+                r += px[i]
+                g += px[i + 1]
+                b += px[i + 2]
+                count += 1
+        if count == 0:
+            return None
+        return (r / count, g / count, b / count)
+    except Exception:
+        return None
+
+
+_WARNED_MAT_FALLBACKS: set[str] = set()
+
+
+def _warn_material_fallback(mat_name: str, note: str) -> None:
+    """One-time console warning when a material could not be resolved for the GPU preview."""
+    if mat_name in _WARNED_MAT_FALLBACKS:
+        return
+    _WARNED_MAT_FALLBACKS.add(mat_name)
+    try:
+        print(f"[FullDestruc_Tool] GPU preview: material '{mat_name}' unresolved -> {note} (Debug window: gpu_materials)")
+    except Exception:
+        pass
+
+
 def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
     """Resolve and cache a material descriptor (`MULTIMAT` or `BASIC`)."""
     if mat is None:
@@ -810,32 +947,35 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
     if cached is not None:
         return cached
 
-    # 1. Enfusion MatPBRMulti_shader fast path (4 layers + MaskMap + GlobalMCRMap on UVMap1)
-    mm_desc = _try_resolve_enfusion_multimat(mat, has_uv1=(dll_ver >= 131))
+    # 1. MatPBRMulti_shader game-material fast path (4 layers + MaskMap + GlobalMCRMap on UVMap1)
+    mm_desc = _try_resolve_pbr_multimat(mat, has_uv1=(dll_ver >= 131))
     if mm_desc is not None:
         _MAT_CACHE[cache_key] = mm_desc
         return mm_desc
 
-    # 2. Enfusion MatPBRBasic_shader fast path
-    inner_nt, main = _find_enfusion_inner_tree(mat)
+    # 2. MatPBRBasic_shader fast path
+    inner_nt, main = _find_pbr_group_tree(mat)
     if inner_nt is not None and main is not None:
         main_tree_name = str(getattr(main.node_tree, "name", ""))
         if main_tree_name.startswith("MatPBRBasic"):
-            bcr_img = _get_tex_image_by_name(inner_nt, "BCRMap")
-            col = _read_rgba_input(main, "Color", (1.0, 1.0, 1.0, 1.0))
-            tu, tv, ou, ov, _ = _read_uv_transform_group(inner_nt, "GlobalMapsUVTransform")
-            gtex, dec, fmt = _load_gpu_tex(bcr_img) if bcr_img is not None else (None, False, "")
-            res = {
-                "kind": "BASIC",
-                "gtex": gtex,
-                "base_col": (col[0], col[1], col[2], 1.0),
-                "uv_xform": (tu, tv, ou, -ov),
-                "use_tex": gtex is not None,
-                "dec_srgb": dec,
-                "note": f"{mat.name} -> ENF_BASIC:{bcr_img.name if bcr_img else 'None'} ({bcr_img.size[0]}x{bcr_img.size[1]}, fmt={fmt}, srgb_dec={dec})" if bcr_img else f"{mat.name} -> ENF_BASIC_SOLID",
-            }
-            _MAT_CACHE[cache_key] = res
-            return res
+            bcr_img = _get_bcrmap_image([inner_nt, getattr(main, "node_tree", None)])
+            if bcr_img is not None:
+                col = _read_rgba_input(main, "Color", (1.0, 1.0, 1.0, 1.0))
+                tu, tv, ou, ov, _ = _read_uv_transform_group(inner_nt, "GlobalMapsUVTransform")
+                gtex, dec, fmt = _load_gpu_tex(bcr_img)
+                res = {
+                    "kind": "BASIC",
+                    "gtex": gtex,
+                    "base_col": (col[0], col[1], col[2], 1.0),
+                    "uv_xform": (tu, tv, ou, -ov),
+                    "use_tex": gtex is not None,
+                    "dec_srgb": dec,
+                    "note": f"{mat.name} -> PBR_BASIC:{bcr_img.name} ({bcr_img.size[0]}x{bcr_img.size[1]}, fmt={fmt}, srgb_dec={dec})",
+                }
+                _MAT_CACHE[cache_key] = res
+                return res
+            # No BCRMap located -> let the generic resolver trace the real graph
+            # instead of emitting a possibly-fake solid color.
 
     # 3. General Blender Principled BSDF / Custom Node Tree fallback
     base_col = (
@@ -844,6 +984,7 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
         float(mat.diffuse_color[2]),
         1.0,
     )
+    bc_linked = False
     img = None
     tint_rgb = (1.0, 1.0, 1.0)
     uv_xform = (1.0, 1.0, 0.0, 0.0)
@@ -855,8 +996,12 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
             if node.type == "BSDF_PRINCIPLED":
                 bc = node.inputs.get("Base Color")
                 if bc is not None and hasattr(bc, "default_value"):
-                    dv = bc.default_value
-                    base_col = (float(dv[0]), float(dv[1]), float(dv[2]), 1.0)
+                    bc_linked = bool(getattr(bc, "is_linked", False))
+                    if not bc_linked:
+                        # Only trust the constant when it is NOT driven by the graph —
+                        # a linked socket's default_value is typically a stale (1,1,1) white.
+                        dv = bc.default_value
+                        base_col = (float(dv[0]), float(dv[1]), float(dv[2]), 1.0)
                 break
         img, tint_rgb, uv_xform, cand_str = _find_color_image_in_tree(nt, mat.name)
 
@@ -875,6 +1020,23 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
             _MAT_CACHE[cache_key] = res
             return res
 
+    if img is not None:
+        # No usable GPU texture (background mode, or GPU upload failed) ->
+        # approximate with the image's average color instead of blank white.
+        avg = _avg_image_color(img)
+        if avg is not None:
+            base_col = (avg[0], avg[1], avg[2], 1.0)
+
+    if bc_linked and img is None:
+        # Base Color is driven by the graph but nothing resolvable was found:
+        # use a neutral mid-gray (never a fake white) and flag it clearly.
+        base_col = (0.55, 0.56, 0.58, 1.0)
+        note = f"{mat.name} -> SOLID_UNRESOLVED (Base Color linked, no image found){cand_str}"
+    elif img is not None:
+        note = f"{mat.name} -> SOLID_AVG({img.name}) {tuple(round(c, 2) for c in base_col[:3])}"
+    else:
+        note = f"{mat.name} -> SOLID_COLOR {tuple(round(c, 2) for c in base_col[:3])}{cand_str}"
+
     res = {
         "kind": "BASIC",
         "gtex": None,
@@ -882,14 +1044,16 @@ def _resolve_material_gpu_info(mat: bpy.types.Material | None) -> dict:
         "uv_xform": (1.0, 1.0, 0.0, 0.0),
         "use_tex": False,
         "dec_srgb": False,
-        "note": f"{mat.name} -> SOLID_COLOR {tuple(round(c, 2) for c in base_col[:3])}",
+        "note": note,
     }
     _MAT_CACHE[cache_key] = res
+    if "UNRESOLVED" in note:
+        _warn_material_fallback(mat.name, note)
     return res
 
 
 # ---------------------------------------------------------------------------
-# Shaders (1: Basic Single-Texture, 2: Enfusion MatPBRMulti 4-Layer + UV1)
+# Shaders (1: Basic Single-Texture, 2: PBR Multi 4-Layer + UV1)
 # ---------------------------------------------------------------------------
 
 
