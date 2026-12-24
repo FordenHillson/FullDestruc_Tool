@@ -1173,7 +1173,7 @@ mod tests {
 
     #[test]
     fn test_single_sided_internal_wall_no_fins() {
-        // Replicates an Enfusion hollow attic: solid floor slab (z = 0..0.5) + single-sided
+        // Replicates a game hollow attic: solid floor slab (z = 0..0.5) + single-sided
         // vertical interior partition wall at x = 0.0 (z = 0.5..2.0, normal = +X, no back face!).
         let mut target = make_box_mesh([0.0, 0.0, 0.25], [2.0, 2.0, 0.25], 0, false);
         let quad_uv: SmallVec<[[f32; 2]; 4]> =

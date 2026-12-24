@@ -15,7 +15,7 @@ Tools:
    index or an empty (``None``) slot; never appends extra slots and removes
    empty slots.
 
-Plus the Enfusion-style cleanup checklist (unify UV names, dedupe ``.001``
+Plus the EBT-style cleanup checklist (unify UV names, dedupe ``.001``
 materials, merge duplicate slots, strip vertex colors, weighted normal, strip
 extra LOD tokens).
 
@@ -450,7 +450,7 @@ def fix_material_slots(
 
 
 # ---------------------------------------------------------------------------
-# Enfusion-style cleanup checklist
+# EBT-style cleanup checklist
 # ---------------------------------------------------------------------------
 
 

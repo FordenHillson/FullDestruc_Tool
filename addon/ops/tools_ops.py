@@ -137,7 +137,7 @@ class FDT_OT_fix_material_slots(bpy.types.Operator):
 class FDT_OT_cleanup_checklist(bpy.types.Operator):
     bl_idname = "fdt.cleanup_checklist"
     bl_label = "Run Cleanup"
-    bl_description = "Run the ticked cleanup items (Enfusion Blender Tools style) per Scope"
+    bl_description = "Run the ticked cleanup items (EBT style) per Scope"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):

@@ -581,7 +581,7 @@ def test_18_per_cutter_free_naming_and_outliner_f2_reconcile() -> None:
     _reset_scene()
     ctx = bpy.context
     scene = ctx.scene
-    wall = _make_box("Enfusion_Wall_LOD0", location=(0, 0, 0), scale=(6, 0.5, 3))
+    wall = _make_box("GameWall_LOD0", location=(0, 0, 0), scale=(6, 0.5, 3))
 
     ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
     assert ok, msg
@@ -611,7 +611,7 @@ def test_18_per_cutter_free_naming_and_outliner_f2_reconcile() -> None:
     names = {o.name for o in baked}
     assert "ID-A_VIS-!B#C" in names, f"Expected exact name ID-A_VIS-!B#C, got {names}"
     assert "ID-B_VIS-!A" in names, f"Expected exact name ID-B_VIS-!A, got {names}"
-    assert "Enfusion_Wall_LOD0_Cut" in names, f"Expected main cut mesh, got {names}"
+    assert "GameWall_LOD0_Cut" in names, f"Expected main cut mesh, got {names}"
 
 
 def test_19_reedit_and_pause_name_round_trip() -> None:

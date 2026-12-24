@@ -1,6 +1,6 @@
 """Object-type visibility filter (Phase 2) — ported from Red Panda ``RP_Toggle_ Object_Type``.
 
-Shows/hides Enfusion object categories in the viewport:
+Shows/hides game-pipeline object categories in the viewport:
 
 * **LOD** ``_LOD0``…``_LOD7`` (from the object name, else from its collection)
 * **Collider** ``usage`` property / ``UCX_``/``UBX_``… prefix / ``colliders`` collection,

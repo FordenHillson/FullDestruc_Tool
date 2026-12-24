@@ -36,14 +36,14 @@ MAX_BLENDER_NAME = 63
 _CUTTER_ID_IDX_RE = re.compile(r"(?<!_FDST)_ID-(.+?)(_\d+(?:\.\d+)?)$")
 # Generic non-FDST _ID- tag with optional _LOD suffix: ..._ID-<old>(_LOD0)?
 _GENERIC_ID_RE = re.compile(r"(?<!_FDST)_ID-(.+?)(_LOD\d+(?:_[A-Za-z0-9]+)?)?(?:\.\d+)?$")
-# Baked Enfusion FDST tag with optional _LOD / _Cut suffix: ..._FDST_ID-<old>(_LOD0|_Cut)?
+# Baked FDST tag with optional _LOD / _Cut suffix: ..._FDST_ID-<old>(_LOD0|_Cut)?
 _FDST_ID_TAG_RE = re.compile(r"_FDST_ID-(.+?)(_LOD\d+(?:_[A-Za-z0-9]+)?|_Cut)?(?:\.\d+)?$")
 # Trailing LOD suffix on plain names without an ID tag
 _TRAILING_LOD_RE = re.compile(r"(_LOD\d+(?:_[A-Za-z0-9]+)?)(?:\.\d+)?$")
 
 
 def sanitize_id_text(value: str) -> str:
-    """Clean user-entered ID text while allowing Enfusion characters (#, -, _, !, .)."""
+    """Clean user-entered ID text while allowing engine characters (#, -, _, !, .)."""
     cleaned = re.sub(r"\s+", "_", str(value or "").strip())
     cleaned = re.sub(r"[^A-Za-z0-9_#!.-]+", "_", cleaned)
     return cleaned.strip("_")[:MAX_BLENDER_NAME]
@@ -106,7 +106,7 @@ def replace_id_in_name(old_name: str, new_id: str) -> str:
         suffix = m.group(2) or ""
         return _assemble_with_limit(prefix, f"_ID-{clean_id}", suffix)
 
-    # 3. Baked / Enfusion pattern: ..._FDST_ID-<old>(_LOD0|_Cut)?
+    # 3. Baked / engine pattern: ..._FDST_ID-<old>(_LOD0|_Cut)?
     m = _FDST_ID_TAG_RE.search(old_name)
     if m is not None:
         if m.group(1) == clean_id:

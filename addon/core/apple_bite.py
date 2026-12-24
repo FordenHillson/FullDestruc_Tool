@@ -3106,7 +3106,7 @@ def _postprocess_baked_mesh(
         flags[list(border_edge_indices)] = True
         fs_attr.data.foreach_set("value", flags)
 
-    # 5. Reconstruct `sharp_edge` boolean attribute (matches original Enfusion / game mesh export!)
+    # 5. Reconstruct `sharp_edge` boolean attribute (matches original game mesh export!)
     if sharp_edge_indices and num_edges > 0:
         sh_attr = mesh.attributes.get("sharp_edge")
         if sh_attr is not None and (sh_attr.data_type != "BOOLEAN" or sh_attr.domain != "EDGE"):

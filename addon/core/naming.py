@@ -10,7 +10,7 @@ with the bugs recorded in ``docs/FullDestruc/03_Lessons_Learned`` fixed:
   can no longer be lost.
 * **63-character limit** is enforced on every generated name and
   ``EBT_SocketName`` is re-synced to the real Blender name afterwards
-  (Blender 5.x allows longer names, Enfusion does not).
+  (Blender 5.x allows longer names, the engine does not).
 * **Merge never breaks on hidden pieces.** Hidden members are revealed only for
   the join and the merged result keeps the group's visibility; protected vault
   objects are never merged.
@@ -141,7 +141,7 @@ def parse_zone_token(token: str) -> tuple[str, str]:
 
 
 def sanitize_condition(text: str) -> str:
-    """Keep Enfusion condition characters only (``A-Z0-9 ! ^ @ #``)."""
+    """Keep engine-allowed characters only (``A-Z0-9 ! ^ @ #``)."""
     return re.sub(r"[^A-Za-z0-9!^@#]", "", str(text or ""))
 
 

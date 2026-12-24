@@ -489,11 +489,12 @@ def resolve_rebar_material() -> tuple[object | None, str]:
 
 
 def sync_rebar_material(mat) -> bool:
-    """Optionally refresh an appended material from a live Enfusion Workbench.
+    """Optionally refresh an appended material from a live Workbench session.
 
-    The import is lazy on purpose: EnfusionBlenderTools may not be installed at
-    all, and ``update_blender_material`` requires a running Workbench NetAPI
-    connection.  Failure is non-fatal — the appended material stays usable.
+    The import is lazy on purpose: the external EBT addon (imported below)
+    may not be installed at all, and ``update_blender_material`` requires a
+    running Workbench NetAPI connection.  Failure is non-fatal — the
+    appended material stays usable.
     """
     if mat is None:
         return False
