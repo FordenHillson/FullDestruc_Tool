@@ -1197,6 +1197,120 @@ def test_28_migrate_legacy_collections_to_new_structure() -> None:
     assert {o.name for o in unified_final.objects} == {"OldBldg_Cut", "OldBldg_FDST_ID-A"}
 
 
+def test_29_apply_dissolves_cut_triangulation_and_preserves_untouched_quads() -> None:
+    """Verify Apple Bite Apply & Cap Fill keep clean planar faces without excess CDT triangulation."""
+    from mathutils import Matrix
+    from FullDestruc_Tool.core import cap_fill
+    from FullDestruc_Tool.core.geonodes import ORIG_ATTR_NAME
+
+    _reset_scene()
+    ctx = bpy.context
+
+    # 1. Direct BMesh unit check for _dissolve_cut_triangulation_in_bmesh:
+    #    - 4-tri flat cut cap with interior Steiner vertex -> merges into 1 clean quad
+    #    - 2-tri cut-touched orig wall next to 1 untouched orig quad -> merges the 2 tris into 1 quad,
+    #      leaving the untouched neighbor quad completely separate!
+    #    - 2 non-coplanar (rough) cut cap triangles -> NOT merged
+    bm = bmesh.new()
+    orig_layer = bm.faces.layers.float.new(ORIG_ATTR_NAME)
+
+    # Cut cap (z = 0, x in [0, 1], y in [0, 1]) split into 4 triangles around center Steiner vertex
+    c0 = bm.verts.new((0.0, 0.0, 0.0))
+    c1 = bm.verts.new((1.0, 0.0, 0.0))
+    c2 = bm.verts.new((1.0, 1.0, 0.0))
+    c3 = bm.verts.new((0.0, 1.0, 0.0))
+    cc = bm.verts.new((0.5, 0.5, 0.0))
+    for tri in ((c0, c1, cc), (c1, c2, cc), (c2, c3, cc), (c3, c0, cc)):
+        f = bm.faces.new(tri)
+        f[orig_layer] = 0.0
+
+    # Cut-touched original face (y = 0 wall, x in [0, 1], z in [-1, 0]) split into 2 triangles
+    w0 = bm.verts.new((0.0, 0.0, -1.0))
+    w1 = bm.verts.new((1.0, 0.0, -1.0))
+    for tri in ((w0, w1, c1), (w0, c1, c0)):
+        f = bm.faces.new(tri)
+        f[orig_layer] = 1.0
+
+    # Untouched coplanar original quad directly below (y = 0 wall, x in [0, 1], z in [-2, -1])
+    u0 = bm.verts.new((0.0, 0.0, -2.0))
+    u1 = bm.verts.new((1.0, 0.0, -2.0))
+    f_untouched = bm.faces.new((u0, u1, w1, w0))
+    f_untouched[orig_layer] = 1.0
+
+    # Non-coplanar (rough/angled) cut cap pair (separate island, tilted 30 deg)
+    r0 = bm.verts.new((5.0, 0.0, 0.0))
+    r1 = bm.verts.new((6.0, 0.0, 0.0))
+    r2 = bm.verts.new((5.5, 1.0, 0.0))
+    r3 = bm.verts.new((6.5, 1.0, 0.5))
+    f_r0 = bm.faces.new((r0, r1, r2))
+    f_r0[orig_layer] = 0.0
+    f_r1 = bm.faces.new((r1, r3, r2))
+    f_r1[orig_layer] = 0.0
+
+    apple_bite._dissolve_cut_triangulation_in_bmesh(bm, orig_layer, None, [])
+
+    cut_faces = [f for f in bm.faces if f[orig_layer] < 0.5]
+    orig_faces = [f for f in bm.faces if f[orig_layer] >= 0.5]
+    # Cut faces: 1 merged flat quad + 2 non-coplanar rough triangles = 3 faces (was 6!)
+    assert len(cut_faces) == 3, f"Expected 3 cut faces (1 merged quad + 2 rough tris), got {len(cut_faces)}"
+    assert any(len(f.verts) == 4 for f in cut_faces), "Flat 4-tri cut cap should merge into a clean 4-gon!"
+    # Orig faces: 1 merged cut-touched quad + 1 untouched neighbor quad = 2 quads (never merged together!)
+    assert len(orig_faces) == 2, f"Expected 2 orig quads (cut-touched + untouched), got {len(orig_faces)}"
+    assert all(len(f.verts) == 4 for f in orig_faces), (
+        f"Expected both orig faces to be quads, got {[len(f.verts) for f in orig_faces]}"
+    )
+    bm.free()
+
+    # 2. Direct BMesh unit check for cap_fill._triangulate_and_create_cap_faces:
+    #    6-vertex planar loop must produce 1 clean 6-gon instead of 4 triangles.
+    bm_cap = bmesh.new()
+    cap_orig = bm_cap.faces.layers.float.new(ORIG_ATTR_NAME)
+    hex_pts = [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (1.5, 0.5, 0.0),
+        (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (-0.5, 0.5, 0.0),
+    ]
+    hex_verts = [bm_cap.verts.new(p) for p in hex_pts]
+    n_created = cap_fill._triangulate_and_create_cap_faces(
+        bm=bm_cap,
+        cycle=hex_verts,
+        desired_normal=Vector((0.0, 0.0, 1.0)),
+        u_axis=Vector((1.0, 0.0, 0.0)),
+        v_axis=Vector((0.0, 1.0, 0.0)),
+        origin=Vector((0.0, 0.0, 0.0)),
+        cut_mat_slot=0,
+        orig_layer=cap_orig,
+        nrm_layer=None,
+        uv_layers=[],
+        matrix_world=Matrix.Identity(4),
+        uv_scale=0.5,
+    )
+    assert n_created == 1 and len(bm_cap.faces) == 1 and len(bm_cap.faces[0].verts) == 6, (
+        f"Expected 1 clean 6-gon cap face, got n_created={n_created}, faces={len(bm_cap.faces)}"
+    )
+    bm_cap.free()
+
+    # 3. End-to-end Apple Bite Apply on a clean box: cut piece should be a clean 6-face box (not 12+ tris)
+    wall = _make_box("CleanBox_Test", location=(0, 0, 0), scale=(4, 2, 2))
+    ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok, f"Enter failed: {msg}"
+    ok, msg, _cutter = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.5, name="CleanSlice")
+    assert ok, f"Add cutter failed: {msg}"
+    ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
+    assert ok and len(baked) >= 2, f"Apply failed: {msg}"
+
+    piece = next((o for o in baked if o.name == "CleanSlice"), None)
+    assert piece is not None
+    assert len(piece.data.polygons) == 6, (
+        f"Clean planar box slice should dissolve to 6 clean faces, got {len(piece.data.polygons)}"
+    )
+    fs_attr = piece.data.attributes.get("freestyle_edge")
+    assert fs_attr is not None, "freestyle_edge missing after triangulation dissolve!"
+
+
 ALL_TESTS = [
     test_1_enter_exit_cancel_lifecycle,
     test_2_multi_object_cutting_and_cutter_naming,
@@ -1226,4 +1340,5 @@ ALL_TESTS = [
     test_26_undo_pass_step_back_and_earlier_reedit_rollback,
     test_27_freeze_family_keeps_final_and_clears_history,
     test_28_migrate_legacy_collections_to_new_structure,
+    test_29_apply_dissolves_cut_triangulation_and_preserves_untouched_quads,
 ]

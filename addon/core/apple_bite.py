@@ -2936,6 +2936,148 @@ def _postprocess_highpoly_numpy(
     return 0
 
 
+def _is_safe_coplanar_interior_edge(
+    edge: bmesh.types.BMEdge,
+    uv_layers: Sequence,
+    nrm_layer,
+    coplanar_dot: float = 0.9998,
+    uv_tol: float = 1e-4,
+    nrm_dot: float = 0.998,
+) -> bool:
+    """Return True iff `edge` is a strictly coplanar interior edge safe to dissolve without altering shape, UVs, or normals."""
+    if not edge.is_valid or len(edge.link_faces) != 2 or edge.seam:
+        return False
+    f0, f1 = edge.link_faces[0], edge.link_faces[1]
+    if f0.material_index != f1.material_index:
+        return False
+    if f0.normal.length < 1e-6 or f1.normal.length < 1e-6:
+        return False
+    if f0.normal.dot(f1.normal) < coplanar_dot:
+        return False
+
+    if uv_layers or nrm_layer is not None:
+        v_a, v_b = edge.verts[0], edge.verts[1]
+        for sv in (v_a, v_b):
+            lp0 = next((lp for lp in f0.loops if lp.vert == sv), None)
+            lp1 = next((lp for lp in f1.loops if lp.vert == sv), None)
+            if lp0 is None or lp1 is None:
+                return False
+            for uv_l in uv_layers:
+                if (lp0[uv_l].uv - lp1[uv_l].uv).length > uv_tol:
+                    return False
+            if nrm_layer is not None:
+                n0 = lp0[nrm_layer]
+                n1 = lp1[nrm_layer]
+                if n0.length > 1e-5 and n1.length > 1e-5:
+                    if n0.normalized().dot(n1.normalized()) < nrm_dot:
+                        return False
+    return True
+
+
+def _dissolve_cut_triangulation_in_bmesh(
+    bm: bmesh.types.BMesh,
+    orig_layer,
+    nrm_layer,
+    uv_layers: Sequence,
+) -> None:
+    """Safely merge coplanar CDT triangles created by cutting (cut caps + cut-touched original triangles).
+
+    Untouched original quads/n-gons stay 100% intact; UV seams, material boundaries, sharp split normals,
+    cut-border edges, rough displaced surfaces, and hole-bridging edges are strictly preserved.
+    """
+    if orig_layer is None or len(bm.faces) < 2:
+        return
+
+    from collections import deque
+
+    bm.normal_update()
+    grp_layer = bm.faces.layers.int.new("_fdt_merge_grp")
+    try:
+        # 1. Tag Group 1 = Cut cap faces (`fdt_orig < 0.5`), seed Group 2 = cut-adjacent orig triangles
+        queue: deque[bmesh.types.BMFace] = deque()
+        for f in bm.faces:
+            if not f.is_valid:
+                continue
+            if f[orig_layer] < 0.5:
+                f[grp_layer] = 1
+            else:
+                f[grp_layer] = 0
+
+        for e in bm.edges:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            o0 = f0[orig_layer] >= 0.5
+            o1 = f1[orig_layer] >= 0.5
+            if o0 != o1:
+                orig_f = f0 if o0 else f1
+                if len(orig_f.verts) == 3 and orig_f[grp_layer] == 0:
+                    orig_f[grp_layer] = 2
+                    queue.append(orig_f)
+
+        # Flood-fill Group 2 across coplanar, continuous-UV, smooth-normal original triangles only
+        # (stops at untouched quads/n-gons, sharp edges, UV seams, material changes, and cut borders)
+        while queue:
+            cur = queue.popleft()
+            for e in cur.edges:
+                if len(e.link_faces) != 2:
+                    continue
+                nb = e.link_faces[0] if e.link_faces[1] == cur else e.link_faces[1]
+                if nb[grp_layer] != 0 or nb[orig_layer] < 0.5 or len(nb.verts) != 3:
+                    continue
+                if _is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer):
+                    nb[grp_layer] = 2
+                    queue.append(nb)
+
+        # 2. Pass A: Dissolve purely interior Steiner/CDT vertices (all incident faces in same non-zero group
+        #    and all incident edges safe to dissolve)
+        interior_verts: list[bmesh.types.BMVert] = []
+        for v in bm.verts:
+            if not v.is_valid or len(v.link_edges) < 3 or len(v.link_faces) < 3:
+                continue
+            g0 = v.link_faces[0][grp_layer]
+            if g0 == 0:
+                continue
+            if any(f[grp_layer] != g0 for f in v.link_faces[1:]):
+                continue
+            if all(_is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer) for e in v.link_edges):
+                interior_verts.append(v)
+        if interior_verts:
+            bmesh.ops.dissolve_verts(bm, verts=interior_verts)
+            bm.normal_update()
+
+        # 3. Pass B: Dissolve remaining safe coplanar interior edges within each merge group.
+        #    `use_verts=False` protects boundary vertices from losing UV/normal seams (straight 2-way
+        #    boundary verts are cleaned safely in the next step with full UV/normal/material guards).
+        candidate_edges: list[bmesh.types.BMEdge] = []
+        for e in bm.edges:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            g0 = e.link_faces[0][grp_layer]
+            if g0 == 0 or g0 != e.link_faces[1][grp_layer]:
+                continue
+            if _is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer):
+                candidate_edges.append(e)
+        if candidate_edges:
+            bmesh.ops.dissolve_edges(
+                bm,
+                edges=candidate_edges,
+                use_verts=False,
+                use_face_split=False,
+            )
+            bm.normal_update()
+
+        # Remove any loose vertices left behind by dissolving interior faces
+        loose_verts = [v for v in bm.verts if v.is_valid and not v.link_edges]
+        if loose_verts:
+            bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+    finally:
+        bm.faces.layers.int.remove(grp_layer)
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+
+
 def _postprocess_baked_mesh(
     obj: bpy.types.Object,
     cut_material: bpy.types.Material | None,
@@ -2944,9 +3086,9 @@ def _postprocess_baked_mesh(
     is_cut_main: bool = False,
     orig_is_smooth: bool | None = None,
 ) -> int:
-    """Clean degenerate slivers, auto-fill unfilled solid cut-plane cavities, safely dissolve
-    collinear 2-way vertices (preserving UVs & normals), mark cut border as `freestyle_edge`,
-    reconstruct `sharp_edge`, and restore exact custom split normals.
+    """Clean degenerate slivers, auto-fill unfilled solid cut-plane cavities, dissolve coplanar
+    cut-created triangulation, safely dissolve collinear 2-way vertices (preserving UVs & normals),
+    mark cut border as `freestyle_edge`, reconstruct `sharp_edge`, and restore exact custom split normals.
 
     Returns the number of auto-filled triangles added.
     """
@@ -2992,6 +3134,9 @@ def _postprocess_baked_mesh(
         )
         orig_layer = bm.faces.layers.float.get(ORIG_ATTR_NAME)
         nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
+
+    # 1c. Dissolve coplanar CDT triangles on cut caps & cut-touched original faces (keeps untouched quads intact!)
+    _dissolve_cut_triangulation_in_bmesh(bm, orig_layer, nrm_layer, uv_layers)
 
     # 2. Dissolve straight 2-way vertices ONLY when safe (skip UV seams, sharp normal breaks,
     #    material boundaries, and cut-border vertices so shape & normals stay 100% intact).

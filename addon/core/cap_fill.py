@@ -374,7 +374,7 @@ def _triangulate_and_create_cap_faces(
     matrix_world: Matrix,
     uv_scale: float,
 ) -> int:
-    """Create and BEAUTY-triangulate a planar closed cap loop with zero collinear boundary cracks."""
+    """Create a clean planar cap face (N-gon/Quad/Tri) for a closed loop without excess triangulation."""
     if len(cycle) < 3:
         return 0
     dn = desired_normal.normalized()
@@ -387,8 +387,8 @@ def _triangulate_and_create_cap_faces(
     if (area < 0.0) != (basis_dot < 0.0):
         ordered.reverse()
 
-    # Primary path: exact N-gon + Blender BEAUTY triangulation.
-    # Preserves 100% of collinear boundary vertices (T-junctions) without dropping boundary edges!
+    # Primary path: clean planar N-gon (preserves 100% of collinear boundary vertices / T-junctions
+    # without adding noisy interior triangulation edges across flat cut caps).
     try:
         ngon = bm.faces.new(ordered)
     except ValueError:
@@ -399,18 +399,10 @@ def _triangulate_and_create_cap_faces(
         if ngon.normal.dot(dn) < 0.0:
             ngon.normal_flip()
             ngon.normal_update()
-        if len(ngon.verts) > 3:
-            tri_res = bmesh.ops.triangulate(
-                bm, faces=[ngon], quad_method="BEAUTY", ngon_method="BEAUTY"
-            )
-            new_faces = [f for f in tri_res.get("faces", []) if f.is_valid]
-            if not new_faces and ngon.is_valid:
-                new_faces = [ngon]
-        else:
-            new_faces = [ngon]
-        for f in new_faces:
-            _tag_new_cap_face(f, dn, cut_mat_slot, orig_layer, nrm_layer, uv_layers, matrix_world, uv_scale)
-        return len(new_faces)
+        _tag_new_cap_face(
+            ngon, dn, cut_mat_slot, orig_layer, nrm_layer, uv_layers, matrix_world, uv_scale
+        )
+        return 1
 
     # Fallback path: 2D ear-clipping via tessellate_polygon (for non-simple / pinch loops)
     pts2_ord = [Vector(((v.co - origin).dot(u_axis), (v.co - origin).dot(v_axis), 0.0)) for v in ordered]
