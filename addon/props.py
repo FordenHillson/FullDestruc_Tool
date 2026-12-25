@@ -580,11 +580,6 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         description="Automatically seal remaining unfilled solid cavities strictly on cut planes during Apply (never closes windows or hollow rooms)",
         default=True,
     )
-    apply_line_backfaces: BoolProperty(
-        name="Close See-Through Backfaces",
-        description="Automatically add welded inner liner faces with Cut Material + Box UV behind single-sided walls/attics exposed by the cut (fixes game Backface Culling see-through)",
-        default=True,
-    )
 
     # UI Section toggles
     ui_show_full_dst: BoolProperty(name="Full dst", default=True)

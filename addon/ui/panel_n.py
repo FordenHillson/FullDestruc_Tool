@@ -186,7 +186,7 @@ class FDT_PT_popover_rough(bpy.types.Panel):
 
 
 class FDT_PT_popover_output(bpy.types.Panel):
-    """UV Texel, Output Keep flags, Cap Fill, Backface Liner & Object Rename."""
+    """UV Texel, Output Keep flags, Cap Fill & Object Rename."""
 
     bl_label = "Output & UV"
     bl_idname = "FDT_PT_popover_output"
@@ -210,7 +210,6 @@ class FDT_PT_popover_output(bpy.types.Panel):
         row_keep.prop(settings, "apply_keep_pieces", text="Cut Pieces", toggle=True)
 
         layout.prop(settings, "apply_auto_fill_caps", text="Auto-Fill Cut Gaps", **icons.icon_kw("fill_cap", "FACESEL"))
-        layout.prop(settings, "apply_line_backfaces", text="Close See-Through Backfaces", icon="MOD_SOLIDIFY")
 
         layout.separator()
         tools_row = layout.row(align=True)

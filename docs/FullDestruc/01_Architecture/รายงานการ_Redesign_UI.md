@@ -97,7 +97,7 @@ flowchart LR
   1. `FDT_PT_popover_settings` — Boolean Engine (`Rust / Exact / Float`), `GPU Fast Drag`, เปิด/ปิด `3D Viewport Dock`, `Quick Tune`, `Debug Window`
   2. `FDT_PT_popover_zones` — Quick Grid A–H + ปุ่ม `New / Edit / Delete` Zone Registry ชัดเจน
   3. `FDT_PT_popover_rough` — เปิด/ปิด Rough + สไลเดอร์ `Inward Depth`, `Jaggedness`, `Noise Scale`, `Detail`, `Seed`
-  4. `FDT_PT_popover_output` — `Texel / Size`, `Main Mesh / Zone Pieces`, `Auto-Fill Cut Gaps`, `Close See-Through Backfaces`, `Fill Cap`, `Rename Obj`
+  4. `FDT_PT_popover_output` — `Texel / Size`, `Main Mesh / Zone Pieces`, `Auto-Fill Cut Gaps`, `Fill Cap`, `Rename Obj`
 - **Rebar Panel (`panel_rebar.py`)**:
   - ซ่อนปุ่ม `Edit / Faces / Clear / Remove` ตอน Idle (ยังไม่สร้างชุดเหล็ก) และย้าย `Label` ไปไว้ใน `Look`
   - เพิ่ม **Global Stale Banner** ด้านบนสุดทันทีที่มี Rebar ค้าง stale แม้จะพับ `System & Sets` ไว้

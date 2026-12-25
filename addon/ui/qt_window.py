@@ -922,11 +922,6 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.chk_auto_fill.setChecked(True)
         self.chk_auto_fill.toggled.connect(self._on_auto_fill_toggled)
         od_l.addWidget(self.chk_auto_fill)
-
-        self.chk_line_backfaces = QtWidgets.QCheckBox("Close See-Through Backfaces")
-        self.chk_line_backfaces.setChecked(True)
-        self.chk_line_backfaces.toggled.connect(self._on_line_backfaces_toggled)
-        od_l.addWidget(self.chk_line_backfaces)
         self.output_drawer.setVisible(False)
         pb_l.addWidget(self.output_drawer)
 
@@ -1319,13 +1314,6 @@ class FullDestrucWindow(QtWidgets.QWidget):
             settings = getattr(bpy.context.scene, "fdt_settings", None)
             if settings is not None and bool(getattr(settings, "apply_auto_fill_caps", True)) != bool(checked):
                 settings.apply_auto_fill_caps = bool(checked)
-        _tag_all_view3d_redraw()
-
-    def _on_line_backfaces_toggled(self, checked: bool) -> None:
-        with blender_view3d_override():
-            settings = getattr(bpy.context.scene, "fdt_settings", None)
-            if settings is not None and bool(getattr(settings, "apply_line_backfaces", True)) != bool(checked):
-                settings.apply_line_backfaces = bool(checked)
         _tag_all_view3d_redraw()
 
     def _on_zone_grid_toggled(self, checked: bool) -> None:
@@ -2093,7 +2081,6 @@ class FullDestrucWindow(QtWidgets.QWidget):
                     (self.chk_keep_main, bool(getattr(settings, "apply_keep_result", True))),
                     (self.chk_keep_pieces, bool(getattr(settings, "apply_keep_pieces", True))),
                     (self.chk_auto_fill, bool(getattr(settings, "apply_auto_fill_caps", True))),
-                    (self.chk_line_backfaces, bool(getattr(settings, "apply_line_backfaces", True))),
                     (self.chk_zone_grid, bool(getattr(settings, "show_zone_grid", True))),
                 ):
                     if chk.isChecked() != val:

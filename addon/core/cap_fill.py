@@ -17,7 +17,6 @@ import bpy
 import bmesh
 import numpy as np
 from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
 from mathutils.geometry import tessellate_polygon
 
 from . import rust_bridge
@@ -539,342 +538,6 @@ def fill_unclosed_cut_planes_in_bmesh(
     return loops_filled, tris_created
 
 
-def extract_cutter_bboxes_local(
-    cutter_objs: Sequence[bpy.types.Object],
-    target_matrix_world: Matrix,
-    depsgraph: bpy.types.Depsgraph | None = None,
-) -> list[tuple[Vector, Vector]]:
-    """Return local-space `(bb_min, bb_max)` AABBs of each cutter in `target_matrix_world` space."""
-    if not cutter_objs:
-        return []
-    try:
-        inv_target = target_matrix_world.inverted()
-    except ValueError:
-        return []
-
-    bboxes: list[tuple[Vector, Vector]] = []
-    for c_obj in cutter_objs:
-        if c_obj is None or c_obj.type != "MESH" or c_obj.data is None:
-            continue
-        eval_c = c_obj.evaluated_get(depsgraph) if depsgraph is not None else c_obj
-        me = eval_c.to_mesh() if depsgraph is not None else c_obj.data
-        try:
-            if me is None or len(me.vertices) == 0:
-                continue
-            rel_m = inv_target @ eval_c.matrix_world
-            pts = [rel_m @ v.co for v in me.vertices]
-            bmin = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
-            bmax = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
-            bboxes.append((bmin, bmax))
-        finally:
-            if depsgraph is not None and me is not None:
-                eval_c.to_mesh_clear()
-    return bboxes
-
-
-def _create_welded_liner_faces(
-    bm: bmesh.types.BMesh,
-    target_faces: Sequence[bmesh.types.BMFace],
-    diag: float,
-    cut_mat_slot: int,
-    orig_layer,
-    nrm_layer,
-    uv_layers: Sequence,
-    matrix_world: Matrix,
-    uv_scale: float,
-    clamp_planes: Sequence[tuple[Vector, Vector]] = (),
-) -> int:
-    """Create welded, Z-fighting-free inward-offset liner faces for single-sided exposed backfaces.
-
-    Uses even-thickness miter vertex offset so adjacent walls/ceilings stay tightly welded
-    at corners with zero cracks, assigns Cut Material + World-Space Box UV + flat inward normal,
-    and clamps vertices so they never poke past cut planes.
-    """
-    if not target_faces:
-        return 0
-
-    offset = max(0.002, diag * 4e-4)  # ~2.8 mm on 7m asset, ~2 mm on smaller assets
-    eps = max(0.05, diag * 2e-4)
-
-    vert_nrms: dict[bmesh.types.BMVert, list[Vector]] = {}
-    for f in target_faces:
-        if not f.is_valid:
-            continue
-        fn = f.normal.copy()
-        if fn.length < 1e-6:
-            continue
-        for v in f.verts:
-            vert_nrms.setdefault(v, []).append(fn)
-
-    new_vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
-    for v, nlist in vert_nrms.items():
-        avg = Vector((0.0, 0.0, 0.0))
-        for n in nlist:
-            avg += n
-        if avg.length < 1e-6:
-            avg = nlist[0].copy()
-        else:
-            avg.normalize()
-        # Even-thickness miter scale (clamped so sharp corners never spike)
-        min_dot = min(max(0.55, avg.dot(n)) for n in nlist)
-        new_co = v.co - avg * (offset / min_dot)
-        # Never push a perpendicular wall liner vertex outward past a cut plane
-        for p0, out_n in clamp_planes:
-            if abs(avg.dot(out_n)) > 0.5:
-                continue
-            d_old = (v.co - p0).dot(out_n)
-            d_new = (new_co - p0).dot(out_n)
-            if d_old <= eps * 2.0 and d_new > d_old:
-                new_co -= out_n * (d_new - d_old)
-        new_vmap[v] = bm.verts.new(new_co)
-
-    created = 0
-    for f in target_faces:
-        if not f.is_valid:
-            continue
-        nverts = [new_vmap[v] for v in reversed(f.verts) if v in new_vmap]
-        if len(nverts) < 3:
-            continue
-        desired_n = -f.normal.normalized()
-        try:
-            nf = bm.faces.new(nverts)
-        except ValueError:
-            continue
-        _tag_new_cap_face(
-            nf,
-            desired_n,
-            cut_mat_slot,
-            orig_layer,
-            nrm_layer,
-            uv_layers,
-            matrix_world,
-            uv_scale,
-        )
-        created += 1
-
-    return created
-
-
-def line_exposed_backfaces_in_bmesh(
-    bm: bmesh.types.BMesh,
-    matrix_world: Matrix,
-    cut_mat_slot: int,
-    uv_scale: float,
-    planes: Sequence[tuple[Vector, Vector]],
-    is_cut_main: bool = False,
-    planes_are_cap_outward: bool = False,
-    cutter_bboxes_local: Sequence[tuple[Vector, Vector]] | None = None,
-) -> int:
-    """Detect single-sided original faces whose BACKSIDE is exposed through a cut opening
-    (such as sealed attics, roof undersides, and partition walls in game buildings with
-    Backface Culling) and create welded, Box-UV'd inner liner faces so nothing is see-through.
-
-    - Never touches intact double-sided walls (rays hit the front of the inner wall).
-    - Never closes open windows, doors, or hollow rooms (rays pass to air or hit front faces).
-    - 100% idempotent (re-running hits the newly created front-facing liner -> 0 new faces).
-    """
-    if len(bm.verts) < 3 or len(bm.faces) == 0:
-        return 0
-
-    bm.verts.ensure_lookup_table()
-    bm.edges.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
-
-    xs = [v.co.x for v in bm.verts]
-    ys = [v.co.y for v in bm.verts]
-    zs = [v.co.z for v in bm.verts]
-    diag = Vector((max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))).length
-    if diag < 1e-5:
-        return 0
-
-    orig_layer = bm.faces.layers.float.get(ORIG_ATTR_NAME)
-    if orig_layer is None:
-        orig_layer = bm.faces.layers.float.new(ORIG_ATTR_NAME)
-        for f in bm.faces:
-            f[orig_layer] = 1.0
-    nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
-    uv_layers = list(bm.loops.layers.uv.values())
-
-    active_planes = list(planes)
-    if not active_planes:
-        active_planes = detect_existing_cap_planes(bm, orig_layer, diag)
-        planes_are_cap_outward = True
-    if not active_planes:
-        return 0
-
-    bvh = BVHTree.FromBMesh(bm)
-    eps = max(0.05, diag * 2e-4)
-    plane_tol = max(1.0, diag * 0.005)
-    offset = max(0.002, diag * 4e-4)
-    double_side_chk_eps = max(1e-4, offset * 0.02)
-    double_side_max_dist = max(1.5, diag * 0.004)
-
-    # Bound rays strictly to the cut region on large `_Cut` meshes:
-    # - Prefer exact cutter AABBs during Apply;
-    # - In Post-Apply Object Mode (no cutter object), infer per-plane cut bounds strictly from
-    #   coplanar cap faces lying ON that cut plane (so inner liner faces never expand the box!).
-    effective_bboxes = list(cutter_bboxes_local) if cutter_bboxes_local else []
-    bbox_pad = max(2.0, diag * 0.01)
-
-    def _in_any_cutter_bbox(pt: Vector) -> bool:
-        if not effective_bboxes:
-            return True
-        for bmin, bmax in effective_bboxes:
-            if (
-                bmin.x - bbox_pad <= pt.x <= bmax.x + bbox_pad
-                and bmin.y - bbox_pad <= pt.y <= bmax.y + bbox_pad
-                and bmin.z - bbox_pad <= pt.z <= bmax.z + bbox_pad
-            ):
-                return True
-        return False
-
-    oriented_out_planes: list[tuple[Vector, Vector]] = []
-    hits_map: dict[int, int] = {}
-
-    for p0, pn in active_planes:
-        n_unit = pn.normalized()
-        if planes_are_cap_outward:
-            out_n = n_unit
-            inward = -n_unit
-        else:
-            # Cutter plane normal points OUT of cutter:
-            # - For Main (_Cut = building - cutter): inward into remaining building is +n_unit
-            # - For Piece (_FDST_ID-* = building & cutter): inward into piece is -n_unit
-            inward = n_unit if is_cut_main else -n_unit
-            out_n = -inward
-
-        oriented_out_planes.append((p0, out_n))
-
-        plane_cap_bbox: tuple[Vector, Vector] | None = None
-        plane_cap_pad = bbox_pad
-        if not effective_bboxes and is_cut_main:
-            cap_pts = [
-                v.co
-                for f in bm.faces
-                if f[orig_layer] < 0.5
-                and abs(f.normal.dot(out_n)) > 0.90
-                and abs((f.calc_center_median() - p0).dot(out_n)) <= plane_tol
-                for v in f.verts
-            ]
-            if cap_pts:
-                cmin = Vector((min(p.x for p in cap_pts), min(p.y for p in cap_pts), min(p.z for p in cap_pts)))
-                cmax = Vector((max(p.x for p in cap_pts), max(p.y for p in cap_pts), max(p.z for p in cap_pts)))
-                plane_cap_pad = max(10.0, (cmax - cmin).length * 0.15)
-                plane_cap_bbox = (cmin, cmax)
-
-        def _in_plane_region(pt: Vector) -> bool:
-            if effective_bboxes:
-                return _in_any_cutter_bbox(pt)
-            if plane_cap_bbox is not None:
-                bmin, bmax = plane_cap_bbox
-                return (
-                    bmin.x - plane_cap_pad <= pt.x <= bmax.x + plane_cap_pad
-                    and bmin.y - plane_cap_pad <= pt.y <= bmax.y + plane_cap_pad
-                    and bmin.z - plane_cap_pad <= pt.z <= bmax.z + plane_cap_pad
-                )
-            return True
-
-        near_v = [
-            vt
-            for vt in bm.verts
-            if abs((vt.co - p0).dot(n_unit)) <= plane_tol and _in_plane_region(vt.co)
-        ]
-        if len(near_v) < 3:
-            continue
-
-        u_ax, v_ax, _ = _plane_basis(inward)
-        us = [(vt.co - p0).dot(u_ax) for vt in near_v]
-        vs = [(vt.co - p0).dot(v_ax) for vt in near_v]
-        u0, u1 = min(us), max(us)
-        v0, v1 = min(vs), max(vs)
-        span_u = u1 - u0
-        span_v = v1 - v0
-        if span_u < eps or span_v < eps:
-            continue
-
-        nu = max(8, min(44, int(span_u / max(2.0, span_u / 36.0))))
-        nv = max(8, min(44, int(span_v / max(2.0, span_v / 36.0))))
-
-        # 5-ray fan per grid sample catches both perpendicular back walls AND angled side walls/ceilings
-        dirs = (
-            inward,
-            (inward + 0.4 * u_ax).normalized(),
-            (inward - 0.4 * u_ax).normalized(),
-            (inward + 0.4 * v_ax).normalized(),
-            (inward - 0.4 * v_ax).normalized(),
-        )
-        max_dist = diag * 0.9
-
-        for iu in range(nu):
-            uu = u0 + span_u * (iu + 0.5) / nu
-            for iv in range(nv):
-                vv = v0 + span_v * (iv + 0.5) / nv
-                origin = p0 + u_ax * uu + v_ax * vv - inward * eps
-                for d in dirs:
-                    _loc, nrm, idx, dist = bvh.ray_cast(origin, d, max_dist)
-                    if idx is None or dist < eps * 2.0:
-                        continue
-                    # Backface hit: ray enters from behind the face (same hemisphere as face normal)
-                    if d.dot(nrm) > 0.08:
-                        f = bm.faces[idx]
-                        if f[orig_layer] >= 0.5 and f.calc_area() > 1e-4:
-                            hits_map[idx] = hits_map.get(idx, 0) + 1
-
-    if not hits_map:
-        return 0
-
-    # Confirm truly single-sided faces (no close opposing inner face already backing it)
-    def _has_close_inner_face(face: bmesh.types.BMFace) -> bool:
-        c = face.calc_center_median()
-        _loc2, nrm2, idx2, _dist2 = bvh.ray_cast(
-            c - face.normal * double_side_chk_eps,
-            -face.normal,
-            double_side_max_dist,
-        )
-        return idx2 is not None and idx2 != face.index and nrm2.dot(face.normal) < -0.7
-
-    confirmed_ids: set[int] = set()
-    for fi, hit_cnt in hits_map.items():
-        if hit_cnt < 2:
-            continue
-        f = bm.faces[fi]
-        if _has_close_inner_face(f):
-            continue
-        confirmed_ids.add(fi)
-
-    if not confirmed_ids:
-        return 0
-
-    # Catch adjacent coplanar sliver triangles on the same wall that got >= 1 hit
-    for fi, hit_cnt in hits_map.items():
-        if fi in confirmed_ids or hit_cnt < 1:
-            continue
-        f = bm.faces[fi]
-        if _has_close_inner_face(f):
-            continue
-        for e in f.edges:
-            if any(
-                nf.index in confirmed_ids and nf.normal.dot(f.normal) > 0.96
-                for nf in e.link_faces
-            ):
-                confirmed_ids.add(fi)
-                break
-
-    target_faces = [bm.faces[fi] for fi in sorted(confirmed_ids)]
-    return _create_welded_liner_faces(
-        bm=bm,
-        target_faces=target_faces,
-        diag=diag,
-        cut_mat_slot=cut_mat_slot,
-        orig_layer=orig_layer,
-        nrm_layer=nrm_layer,
-        uv_layers=uv_layers,
-        matrix_world=matrix_world,
-        uv_scale=uv_scale,
-        clamp_planes=oriented_out_planes,
-    )
-
-
 def _store_existing_corner_normals_attr(mesh: bpy.types.Mesh) -> None:
     """Snapshot `mesh.corner_normals` into temp `fdt_nrm` attribute before BMesh editing."""
     nl = len(mesh.loops)
@@ -1022,13 +685,10 @@ def manual_fill_cut_caps(
                 for e in bm_ed.edges
                 if e.verts[0].select and e.verts[1].select and len(e.link_faces) == 1
             ]
-        sel_face_indices = (
-            [f.index for f in bm_ed.faces if f.select] if not sel_edge_indices else []
-        )
-        if not sel_edge_indices and not sel_face_indices:
+        if not sel_edge_indices:
             return (
                 False,
-                "Please select the open boundary edges of the hole, or the see-through faces, in Edit Mode",
+                "Please select the open boundary edges of the hole in Edit Mode",
                 0,
             )
 
@@ -1053,77 +713,57 @@ def manual_fill_cut_caps(
 
             total_tris = 0
             filled_loops = 0
-            lined_faces = 0
 
-            if sel_edge_indices:
-                sel_edges = [bm.edges[i] for i in sel_edge_indices if 0 <= i < len(bm.edges)]
-                bm.verts.index_update()
-                cycles = _trace_closed_loops_from_edges(sel_edges)
+            sel_edges = [bm.edges[i] for i in sel_edge_indices if 0 <= i < len(bm.edges)]
+            bm.verts.index_update()
+            cycles = _trace_closed_loops_from_edges(sel_edges)
 
-                if cycles:
-                    for cyc in cycles:
-                        p0, pn = _best_fit_plane_normal(cyc)
-                        u_ax, v_ax, n_unit = _plane_basis(pn)
-                        desired_n = _orient_desired_normal_for_cycle(
-                            bm, cyc, p0, n_unit, orig_layer, n_unit
-                        )
-                        n_new = _triangulate_and_create_cap_faces(
-                            bm=bm,
-                            cycle=cyc,
-                            desired_normal=desired_n,
-                            u_axis=u_ax,
-                            v_axis=v_ax,
-                            origin=p0,
-                            cut_mat_slot=cut_slot,
-                            orig_layer=orig_layer,
-                            nrm_layer=nrm_layer,
-                            uv_layers=uv_layers,
-                            matrix_world=obj.matrix_world,
-                            uv_scale=uv_scale,
-                        )
-                        if n_new > 0:
-                            filled_loops += 1
-                            total_tris += n_new
-                else:
-                    # Open partial chain selected: use contextual_create + triangulate only new faces
-                    existing_faces = set(bm.faces)
-                    res = bmesh.ops.contextual_create(bm, geom=sel_edges)
-                    new_faces = [f for f in res.get("faces", []) if f not in existing_faces]
-                    if new_faces:
-                        tri_res = bmesh.ops.triangulate(bm, faces=new_faces)
-                        final_new = [f for f in tri_res.get("faces", []) if f.is_valid]
-                        if not final_new:
-                            final_new = [f for f in new_faces if f.is_valid]
-                        for f in final_new:
-                            f.material_index = cut_slot
-                            f.smooth = True
-                            f.normal_update()
-                            f[orig_layer] = 0.0
-                            _apply_world_box_uv_to_face(f, uv_layers, obj.matrix_world, uv_scale)
-                            if nrm_layer is not None:
-                                fn = f.normal
-                                for lp in f.loops:
-                                    lp[nrm_layer] = (fn.x, fn.y, fn.z)
-                            total_tris += 1
-                        filled_loops = 1
-            elif sel_face_indices:
-                xs = [v.co.x for v in bm.verts]
-                ys = [v.co.y for v in bm.verts]
-                zs = [v.co.z for v in bm.verts]
-                diag = Vector((max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))).length
-                target_faces = [bm.faces[i] for i in sel_face_indices if 0 <= i < len(bm.faces)]
-                lined_faces = _create_welded_liner_faces(
-                    bm=bm,
-                    target_faces=target_faces,
-                    diag=diag,
-                    cut_mat_slot=cut_slot,
-                    orig_layer=orig_layer,
-                    nrm_layer=nrm_layer,
-                    uv_layers=uv_layers,
-                    matrix_world=obj.matrix_world,
-                    uv_scale=uv_scale,
-                )
-                total_tris = lined_faces
+            if cycles:
+                for cyc in cycles:
+                    p0, pn = _best_fit_plane_normal(cyc)
+                    u_ax, v_ax, n_unit = _plane_basis(pn)
+                    desired_n = _orient_desired_normal_for_cycle(
+                        bm, cyc, p0, n_unit, orig_layer, n_unit
+                    )
+                    n_new = _triangulate_and_create_cap_faces(
+                        bm=bm,
+                        cycle=cyc,
+                        desired_normal=desired_n,
+                        u_axis=u_ax,
+                        v_axis=v_ax,
+                        origin=p0,
+                        cut_mat_slot=cut_slot,
+                        orig_layer=orig_layer,
+                        nrm_layer=nrm_layer,
+                        uv_layers=uv_layers,
+                        matrix_world=obj.matrix_world,
+                        uv_scale=uv_scale,
+                    )
+                    if n_new > 0:
+                        filled_loops += 1
+                        total_tris += n_new
+            else:
+                # Open partial chain selected: use contextual_create + triangulate only new faces
+                existing_faces = set(bm.faces)
+                res = bmesh.ops.contextual_create(bm, geom=sel_edges)
+                new_faces = [f for f in res.get("faces", []) if f not in existing_faces]
+                if new_faces:
+                    tri_res = bmesh.ops.triangulate(bm, faces=new_faces)
+                    final_new = [f for f in tri_res.get("faces", []) if f.is_valid]
+                    if not final_new:
+                        final_new = [f for f in new_faces if f.is_valid]
+                    for f in final_new:
+                        f.material_index = cut_slot
+                        f.smooth = True
+                        f.normal_update()
+                        f[orig_layer] = 0.0
+                        _apply_world_box_uv_to_face(f, uv_layers, obj.matrix_world, uv_scale)
+                        if nrm_layer is not None:
+                            fn = f.normal
+                            for lp in f.loops:
+                                lp[nrm_layer] = (fn.x, fn.y, fn.z)
+                        total_tris += 1
+                    filled_loops = 1
 
             bm.to_mesh(me)
             bm.free()
@@ -1133,22 +773,14 @@ def manual_fill_cut_caps(
             bpy.ops.object.mode_set(mode="EDIT")
 
         if total_tris == 0:
-            return False, "Could not fill the gap from the selection (try selecting the full loop of edges around the hole, or the see-through faces)", 0
-        if lined_faces > 0:
-            return (
-                True,
-                f"Built {lined_faces} inner lining face(s) with Cut Material + Box UV",
-                lined_faces,
-            )
+            return False, "Could not fill the gap from the selection (try selecting the full loop of edges around the hole)", 0
         return (
             True,
             f"Filled {total_tris} cut face(s) ({filled_loops} gap(s)) with Cut Material + Box UV + Sharp Edge",
             total_tris,
         )
 
-    # Object Mode: auto-scan selected mesh objects for BOTH:
-    # 1) Unfilled solid cavities strictly on cut planes, AND
-    # 2) Exposed single-sided backfaces visible through cut openings (attics/walls)
+    # Object Mode: auto-scan selected mesh objects for unfilled solid cavities strictly on cut planes
     targets = [o for o in context.selected_objects if o.type == "MESH" and o.data is not None]
     if not targets and active is not None and active.type == "MESH" and active.data is not None:
         targets = [active]
@@ -1157,7 +789,6 @@ def manual_fill_cut_caps(
 
     total_loops = 0
     total_cap_tris = 0
-    total_lined_tris = 0
     for obj in targets:
         me = obj.data
         if len(me.polygons) == 0:
@@ -1183,25 +814,14 @@ def manual_fill_cut_caps(
             planes=planes,
             is_cut_main=obj.name.endswith("_Cut"),
         )
-        bm.normal_update()
-        lc = line_exposed_backfaces_in_bmesh(
-            bm=bm,
-            matrix_world=obj.matrix_world,
-            cut_mat_slot=cut_slot,
-            uv_scale=uv_scale,
-            planes=planes,
-            is_cut_main=obj.name.endswith("_Cut"),
-            planes_are_cap_outward=True,
-        )
 
-        if (tc + lc) > 0:
+        if tc > 0:
             bm.to_mesh(me)
             bm.free()
             me.update()
             _restore_normals_and_sharp_edges_after_fill(me)
             total_loops += lf
             total_cap_tris += tc
-            total_lined_tris += lc
         else:
             bm.free()
             # Clean up snapshot temp attr if nothing changed
@@ -1209,16 +829,14 @@ def manual_fill_cut_caps(
             if tmp_a is not None:
                 me.attributes.remove(tmp_a)
 
-    grand_total = total_cap_tris + total_lined_tris
-    if grand_total == 0:
+    if total_cap_tris == 0:
         return (
             True,
-            "No gaps or see-through faces found on the cut plane (to fill a specific spot, enter Edit Mode, select the edges or faces and press Fill Cut Cap)",
+            "No gaps found on the cut plane (to fill a specific spot, enter Edit Mode, select the edges around the hole and press Fill Cut Cap)",
             0,
         )
-    parts = []
-    if total_cap_tris > 0:
-        parts.append(f"Filled {total_cap_tris} cut face(s) ({total_loops} gap(s))")
-    if total_lined_tris > 0:
-        parts.append(f"Lined {total_lined_tris} see-through inner face(s)")
-    return True, f"{' + '.join(parts)}, with Cut Material + Box UV + Sharp Edge", grand_total
+    return (
+        True,
+        f"Filled {total_cap_tris} cut face(s) ({total_loops} gap(s)), with Cut Material + Box UV + Sharp Edge",
+        total_cap_tris,
+    )

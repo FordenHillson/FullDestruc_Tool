@@ -2942,15 +2942,13 @@ def _postprocess_baked_mesh(
     cut_planes: Sequence[tuple[Vector, Vector]] | None = None,
     uv_scale: float = 0.5,
     is_cut_main: bool = False,
-    line_backfaces: bool = False,
-    cutter_bboxes_local: Sequence[tuple[Vector, Vector]] | None = None,
     orig_is_smooth: bool | None = None,
 ) -> int:
-    """Clean degenerate slivers, auto-fill unfilled solid cut-plane cavities, line exposed
-    single-sided backfaces, safely dissolve collinear 2-way vertices (preserving UVs & normals),
-    mark cut border as `freestyle_edge`, reconstruct `sharp_edge`, and restore exact custom split normals.
+    """Clean degenerate slivers, auto-fill unfilled solid cut-plane cavities, safely dissolve
+    collinear 2-way vertices (preserving UVs & normals), mark cut border as `freestyle_edge`,
+    reconstruct `sharp_edge`, and restore exact custom split normals.
 
-    Returns the number of auto-filled/lined triangles added.
+    Returns the number of auto-filled triangles added.
     """
     mesh = obj.data
     if not isinstance(mesh, bpy.types.Mesh) or len(mesh.polygons) == 0:
@@ -2964,7 +2962,7 @@ def _postprocess_baked_mesh(
     import numpy as np
     from . import cap_fill
 
-    cut_mat_slot = cap_fill._ensure_cut_material_slot(mesh, cut_material) if (cut_planes or line_backfaces) else 0
+    cut_mat_slot = cap_fill._ensure_cut_material_slot(mesh, cut_material) if cut_planes else 0
 
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -2991,22 +2989,6 @@ def _postprocess_baked_mesh(
             uv_scale=uv_scale,
             planes=cut_planes,
             is_cut_main=is_cut_main,
-        )
-        orig_layer = bm.faces.layers.float.get(ORIG_ATTR_NAME)
-        nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
-
-    # 1c. Line exposed single-sided backfaces inside cut-open attics/walls (fixes Backface Culling see-through!)
-    if line_backfaces:
-        bm.normal_update()
-        auto_filled_tris += cap_fill.line_exposed_backfaces_in_bmesh(
-            bm=bm,
-            matrix_world=obj.matrix_world,
-            cut_mat_slot=cut_mat_slot,
-            uv_scale=uv_scale,
-            planes=cut_planes or (),
-            is_cut_main=is_cut_main,
-            planes_are_cap_outward=not bool(cut_planes),
-            cutter_bboxes_local=cutter_bboxes_local,
         )
         orig_layer = bm.faces.layers.float.get(ORIG_ATTR_NAME)
         nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
@@ -3199,7 +3181,6 @@ def apply_session(
         and rust_bridge.is_available()
     )
     auto_fill_caps = bool(getattr(settings, "apply_auto_fill_caps", True)) if settings is not None else True
-    line_backfaces = bool(getattr(settings, "apply_line_backfaces", True)) if settings is not None else True
     uv_scale = (
         float(settings.texel_per_meter) / max(1.0, float(settings.texture_size))
         if settings is not None
@@ -3250,7 +3231,6 @@ def apply_session(
 
             active_cutter_objs = [c_obj for c_obj, _ in session.get_valid_cutters(include_muted=False)]
             _planes_cache: dict[tuple, list] = {}
-            _bboxes_cache: dict[tuple, list] = {}
 
             # Detect per-target smooth shading once (O(1) NumPy, ~1 ms on 2M quads) so high-poly
             # meshes without custom normals preserve exact smooth surface + crisp flat cut caps!
@@ -3312,10 +3292,9 @@ def apply_session(
                 )
                 if is_highpoly_rust:
                     planes = None
-                    cutter_bboxes = None
                 else:
                     mw_key = _mw_cache_key(new_obj.matrix_world) if active_cutter_objs else ()
-                    if (auto_fill_caps or line_backfaces) and active_cutter_objs:
+                    if auto_fill_caps and active_cutter_objs:
                         planes = _planes_cache.get(mw_key)
                         if planes is None:
                             planes = cap_fill.extract_cutter_planes_local(
@@ -3325,24 +3304,12 @@ def apply_session(
                     else:
                         planes = None
 
-                    if line_backfaces and active_cutter_objs:
-                        cutter_bboxes = _bboxes_cache.get(mw_key)
-                        if cutter_bboxes is None:
-                            cutter_bboxes = cap_fill.extract_cutter_bboxes_local(
-                                active_cutter_objs, new_obj.matrix_world, depsgraph
-                            )
-                            _bboxes_cache[mw_key] = cutter_bboxes
-                    else:
-                        cutter_bboxes = None
-
                 total_auto_filled_tris += _postprocess_baked_mesh(
                     new_obj,
                     cut_mat,
                     cut_planes=planes if auto_fill_caps else None,
                     uv_scale=uv_scale,
                     is_cut_main=is_cut_main,
-                    line_backfaces=line_backfaces,
-                    cutter_bboxes_local=cutter_bboxes,
                     orig_is_smooth=_target_smooth_map.get(orig_name_key, True),
                 )
                 return new_obj
