@@ -213,9 +213,10 @@ def _dll_path() -> str:
     else:
         lib_name = "libfdt_bool_engine.so"
 
+    repo_root = os.path.dirname(addon_root)
     candidates = (
         os.path.join(addon_root, "bin", lib_name),
-        os.path.join(addon_root, "rust_engine", "target", "release", lib_name),
+        os.path.join(repo_root, "rust_engine", "target", "release", lib_name),
     )
     for cand in candidates:
         if os.path.isfile(cand):

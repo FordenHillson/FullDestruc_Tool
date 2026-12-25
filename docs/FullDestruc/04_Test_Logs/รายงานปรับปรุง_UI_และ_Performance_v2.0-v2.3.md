@@ -147,7 +147,7 @@ flowchart LR
 
 ## 5. รายการไฟล์สำคัญที่สร้างและปรับปรุง
 
-- **Rust Engine (`addon/rust_engine/src/`)**: `chunks.rs`, `islands.rs`, `boolean.rs`, `bvh.rs`, `mesh.rs`, `box_uv.rs`, `retriangulate.rs`, `gpu_pack.rs`, `lib.rs`
+- **Rust Engine (`rust_engine/src/`)**: `chunks.rs`, `islands.rs`, `boolean.rs`, `bvh.rs`, `mesh.rs`, `box_uv.rs`, `retriangulate.rs`, `gpu_pack.rs`, `lib.rs`
 - **GPU & Live Pipeline (`addon/core/`)**: `gpu_imposter.py` *(ใหม่)*, `gpu_preview.py`, `live_sync.py`, `rust_bridge.py`, `apple_bite.py`, `session.py`, `zone_registry.py`
 - **Profiler & Benchmark (`addon/core/`)**: `perf_score.py` *(ใหม่)*, `profiler.py`
 - **UI & Settings (`addon/`)**: `props.py`, `ui/debug_window.py`, `ui/panel_n.py`, `ui/qt_window.py`, `ui/qt_bridge.py`, `ui/viewport_hud.py`, `__init__.py`

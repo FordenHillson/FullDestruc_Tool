@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$BinDir = Join-Path (Split-Path -Parent $ScriptDir) "bin"
+$RepoRoot = Split-Path -Parent $ScriptDir
+$BinDir = Join-Path $RepoRoot "addon\bin"
 
 Write-Host "[FDT Rust Engine v2.1] Building high-scale release DLL (4M-Tri Chunk Ownership + Async Target)..." -ForegroundColor Cyan
 Push-Location $ScriptDir

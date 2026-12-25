@@ -16,7 +16,7 @@ debris — all previewed in real time through a Rust boolean engine and GPU pipe
 - **Rebar Generator** — seeded per-bar bend/twist splines, face/BVH generation,
   optional concrete debris, manual bake.
 - **Rust engine** — mesh booleans, BVH, retriangulation and GPU packing in
-  `addon/rust_engine` (exposed via FFI, see `addon/core/rust_bridge.py`).
+  `rust_engine` (exposed via FFI, see `addon/core/rust_bridge.py`).
 - **Three UI surfaces** — N-panel tool rail, floating menus/gear wheel, and a
   standalone PySide6 window, all driven by the same operators.
 
@@ -42,7 +42,7 @@ debris — all previewed in real time through a Rust boolean engine and GPU pipe
 ## Building the Rust engine
 
 ```powershell
-cd addon/rust_engine
+cd rust_engine
 .\build.ps1     # cargo build --release, deploys to addon/bin/ (hot-swaps if Blender holds the DLL)
 ```
 
@@ -62,7 +62,7 @@ addon/               Blender addon (manifest: blender_manifest.toml)
   ops/               operators shared by all UI surfaces
   ui/                N-panel, Qt window, gear wheel, overlays
   bin/               prebuilt fdt_bool_engine.dll
-  rust_engine/       Rust crate (src/, build.ps1)
+rust_engine/         Rust crate (src/, build.ps1)
 tests/               headless Blender test suite
 scripts/             build/sync/restore helpers
 docs/                knowledge base (Obsidian vault), ADRs
