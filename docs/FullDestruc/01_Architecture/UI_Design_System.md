@@ -124,3 +124,37 @@ flowchart LR
 5. **Zero-Block S7 Bake:** `AsyncBakeSession` ไม่บล็อก Main Thread และยกเลิกได้ทันทีเมื่อกด `Cancel Batch`
 6. **Automated Tests:** `tests/test_gpu_ui.py` ผ่าน **4/4** บน Blender 5.2.2 LTS (`0.138s`), E2E Subprocess Bake Test ผ่าน (`53` non-blocking polls), และ `audit_check.py` ผ่าน `0 BLOCKER` ทุกโมดูล
 
+---
+
+## 7. อัปเกรด Web-Quality Rendering & Batch Stitch 1:1 Fidelity (`feat/gpu-ui-web-quality`)
+
+> [!NOTE]
+> บันทึกการปรับปรุงบน branch `feat/gpu-ui-web-quality` เพื่อแก้ปัญหาความชัดเจนของ UI POC ในหน้า Batch และปัญหาไอคอนขอบแตกเมื่อซูม โดยคงสถาปัตยกรรม native GPU N-Panel เดิม (ไม่ต้องใช้ WebView/Chromium)
+
+### 7.1 ยกระดับ Renderer ให้คมระดับ Web (Option 1: TrueType Fonts + Material Symbols + SDF Fallback)
+- **BLF Font Manager (`addon/ui/gpu_ui/fonts.py`)** + ชุดฟอนต์ใน `addon/resources/fonts/`:
+  - โหลด `Inter-Regular.ttf` (400), `Inter-Medium.ttf` (500), `Inter-SemiBold.ttf` (600), `Inter-Bold.ttf` (700) และ `SourceCodePro-Medium.ttf` (`style="mono"` สำหรับตัวเลข, path, GUID, ชื่อ object) ผ่าน `blf.load()` พร้อม `unload_fonts()` ตอน `unregister()`
+  - โหลด `MaterialSymbolsOutlined.ttf` และ map 44 Unicode codepoints ตรงกับ Stitch Project `5444072172022059116` เพื่อวาดไอคอนผ่าน FreeType (`blf`) ที่คมกริบทุกขนาด
+- **SDF Anti-Aliased Capsule Fallback (`addon/ui/gpu_ui/icons_vec.py`)**:
+  - เปลี่ยนจาก `UNIFORM_COLOR` โหมด `"LINES"` (ที่ไม่มี AA และขอบแตก) เป็น Custom SDF Capsule Shader (`sdSegment`) โหมด `"TRIS"` 1 draw call พร้อม batch cache สำหรับ spinner และกรณี fallback หากไฟล์ฟอนต์ไม่อยู่
+- **Scissor Scroll Clipping (`addon/ui/gpu_ui/host.py`)**:
+  - เพิ่ม `gpu.state.scissor_test_set(True)` ครอบพื้นที่ `_panel_bounds` ป้องกันเนื้อหาล้นออกนอกกรอบตอน scroll
+- **Pixel-Accurate Text Truncation (`addon/ui/gpu_ui/widgets.py`)**:
+  - เพิ่ม `_fit_text()` วัดความกว้างจริงด้วย `blf.dimensions()` เพื่อตัดข้อความด้วย `…` พอดีกับ `max_w` แทนการตัดด้วยจำนวนตัวอักษรตายตัว และเพิ่ม `checkbox_row()`, `variant="panel"`, `variant="danger_outline"`, `icon_right`, และ `dot_key` บน `segmented()`
+
+### 7.2 การปรับรายละเอียดหน้า Batch ให้ตรง Stitch 1:1 (`gpu_batch_view.py`, `panel_gpu_demo.py`)
+- **Hierarchy & Dividers:** ปรับหัวข้อ Tool Header เป็น `title_1` (18px) เพิ่มเส้นคั่น `border_default` (`#383E4A`) ใต้ Header, ใต้ Sticky Run Header, ระหว่าง Tool Rail กับเนื้อหา และกรอบนอก N-Panel
+- **04 Batch — Pipeline (S1–S9):**
+  - แยก Collapsed card (พื้น `bg_card` เรียบ) กับ Expanded card (มีขอบ `border_default` + เส้นคั่นภายในระหว่างหัวข้อกับคอนโทรล)
+  - ปรับ Switch OFF ให้มีขอบ `border_default`, ปรับ Dropdown (`Mode`, `Resolution`) เป็นทรง `panel` มีลูกศร `dropdown`, กล่อง Game MAT (S4) กดเปิด modal ได้ทั้งกล่อง, และกล่อง Export Path (S8) รวมไอคอนโฟลเดอร์ด้านขวา
+  - Sub-Tabs จัดไอคอน+ข้อความกึ่งกลางและวาง warning dot ชิด `Prep & DB`
+- **04b Batch — Prep & DB:** แยกเป็น 3 การ์ดชัดเจน (`Prep`, `Game MAT DB`, `Advanced Presets`), ใช้ Checkbox สำหรับรายการเช็กลิสต์, แสดง Pre-game MAT เป็น sub-card (Swatch + Name + GUID + ปุ่ม `Assign` + Folder), จุดสี `S / Ideal / L` ใต้แถบสัดส่วน และ `Auto Update` แบบ dropdown
+- **04c Batch — Results:** แยก KPI Bar (`OK`, `Warn`, `Fail`) เป็น 3 pill พร้อมไอคอน, การ์ดรายการออบเจกต์แบบ 2 บรรทัดพร้อมปุ่ม `my_location` และปุ่ม `Open Results` / `Hold to Clear` ด้านล่าง
+- **04d Batch — Running Progress:** Progress bar 8px, ปุ่ม `Cancel Batch` แบบ `danger_outline`, และการ์ดขั้นที่กำลังรันเป็น `accent_soft` + `border_focus`
+
+### 7.3 ผลทดสอบยืนยัน (Blender 5.2.2 LTS)
+- `tests/test_gpu_ui.py`: ผ่าน **4/4** tests (`0.143s`)
+- ตรวจโหลดฟอนต์ผ่าน **6/6** ไฟล์, ตรวจสอบ Material Symbols ผ่านครบ **44/44** glyphs (`Batch Pipeline` ใช้ font glyphs ครบ `35/35` และ `fallback_vec=0`)
+- **ข้อสังเกตก่อน Merge เข้า `main`:** `MaterialSymbolsOutlined.ttf` ตัวเต็มมีขนาด ~10.7 MB สามารถ subset ให้เหลือเฉพาะ 44 glyphs ที่ใช้ (~30 KB) ได้หากต้องการลดขนาดแพ็กเกจ Extension
+
+

@@ -7,7 +7,10 @@ import time
 from typing import Callable
 
 import bpy
+import gpu
 
+from . import fonts
+from .icons_vec import VectorIconBatch
 from .shader import SDFBatchRenderer
 from .theme import DesignTokens, load_design_tokens
 from .widgets import UIBuilder, WidgetHit
@@ -236,8 +239,8 @@ class GPUNPanelHost:
                 content_w,
                 panel_h,
                 fill=self.tokens.bg_panel,
-                radius=builder.px(10.0),
-                border_color=self.tokens.border_subtle,
+                radius=builder.px(12.0),
+                border_color=self.tokens.border_default,
                 border_width=builder.px(1.0),
                 prepend=True,
             )
@@ -247,9 +250,19 @@ class GPUNPanelHost:
             self._last_scale = ui_scale
             self._dirty = False
 
-        self.renderer.draw()
-        if self._builder is not None:
-            self._builder.flush_text()
+        px0, py0, px1, py1 = self._panel_bounds
+        sx = max(0, int(px0))
+        sy = max(0, int(py0))
+        sw = max(1, int(px1 - px0) + 1)
+        sh = max(1, int(py1 - py0) + 1)
+        gpu.state.scissor_test_set(True)
+        gpu.state.scissor_set(sx, sy, sw, sh)
+        try:
+            self.renderer.draw()
+            if self._builder is not None:
+                self._builder.flush_text()
+        finally:
+            gpu.state.scissor_test_set(False)
         self.last_draw_ms = (time.perf_counter() - t0) * 1000.0
 
     def hit_test(self, rx: float, ry: float) -> WidgetHit | None:
@@ -442,5 +455,7 @@ def unregister() -> None:
     if _ACTIVE_HOST is not None:
         _ACTIVE_HOST.stop()
     SDFBatchRenderer.clear_shader_cache()
+    VectorIconBatch.clear_shader_cache()
+    fonts.unload_fonts()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
