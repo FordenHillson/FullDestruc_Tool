@@ -5,7 +5,7 @@ from __future__ import annotations
 bl_info = {
     "name": "FullDestruc Tool",
     "author": "FullDestruc Team",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar (N-Panel) > FullDestruc | Alt+Shift+Q | PySide6 Window",
     "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, rebar, fracture, brick, FDST naming and cleanup tools",
@@ -31,6 +31,7 @@ _RELOAD_ORDER = (
     "core.live_sync",
     "core.draw_engine",
     "core.cap_fill",
+    "core.debris_clean",
     "core.apple_bite",
     "core.rebar_spline",
     "core.rebar_generate",
