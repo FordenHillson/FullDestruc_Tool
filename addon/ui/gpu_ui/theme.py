@@ -116,6 +116,51 @@ _DEFAULT_TOKENS: dict[str, Any] = {
 }
 
 
+_LIGHT_COLOR_TOKENS: dict[str, Any] = {
+    "bg": {
+        "canvas": "#F4F5F7",
+        "panel": "#FFFFFF",
+        "card": "#EEF0F4",
+        "elevated": "#F7F8FA",
+        "input": "#FFFFFF",
+        "control": "#E2E6EE",
+        "control_hover": "#D5DBE6",
+    },
+    "border": {
+        "subtle": "#E2E6EE",
+        "default": "#CFD5E0",
+        "focus": "#4F8A5B",
+    },
+    "text": {
+        "primary": "#15181E",
+        "secondary": "#4A5260",
+        "muted": "#6B7280",
+        "on_accent": "#FFFFFF",
+    },
+    "accent": {
+        "primary": "#4F8A5B",
+        "primary_hover": "#41754C",
+        "soft": "#E2F1E5",
+        "on_soft": "#24542E",
+        "vivid": "#6EA800",
+    },
+    "status": {
+        "danger": "#C93B40",
+        "danger_bg": "#FDECEC",
+        "on_danger_bg": "#8E1F24",
+        "success": "#238A53",
+        "success_bg": "#E5F6EC",
+        "on_success_bg": "#155D37",
+        "warning": "#B97312",
+        "warning_bg": "#FDF3E2",
+        "on_warning_bg": "#7D4C08",
+        "info": "#2563EB",
+        "info_bg": "#EBF2FE",
+        "on_info_bg": "#1E40AF",
+    },
+}
+
+
 @dataclass(frozen=True)
 class DesignTokens:
     """Resolved RGBA & metric tokens for the GPU N-Panel renderer."""
@@ -161,6 +206,7 @@ class DesignTokens:
     type_scale: dict[str, tuple[float, float]]
     source_path: str
     accent_mode: str = "sage"
+    theme_mode: str = "dark"
 
 
 def _find_tokens_json() -> Path | None:
@@ -186,7 +232,11 @@ def linearize_tokens(tokens: DesignTokens) -> DesignTokens:
     return replace(tokens, **updates)
 
 
-def load_design_tokens(accent_mode: str = "sage", json_path: Path | None = None) -> DesignTokens:
+def load_design_tokens(
+    accent_mode: str = "sage",
+    json_path: Path | None = None,
+    theme_mode: str = "dark",
+) -> DesignTokens:
     """Load tokens from ``design_tokens.json`` (falling back to embedded defaults)."""
     resolved = json_path if json_path is not None else _find_tokens_json()
     raw = _DEFAULT_TOKENS
@@ -198,15 +248,16 @@ def load_design_tokens(accent_mode: str = "sage", json_path: Path | None = None)
         except (OSError, json.JSONDecodeError) as exc:
             _LOG.warning("Failed to parse %s (%s); using embedded tokens", resolved, exc)
 
-    c = raw["color"]
+    is_light = theme_mode.lower() == "light"
+    c = _LIGHT_COLOR_TOKENS if is_light else raw["color"]
     sp = raw["spacing"]
     rd = raw["radius"]
     ty = raw["typography"]["scale"]
 
     use_lime = accent_mode.lower() == "lime"
     accent_primary = hex_to_rgba(c["accent"]["vivid"] if use_lime else c["accent"]["primary"])
-    accent_hover = hex_to_rgba("#9FE60F" if use_lime else c["accent"]["primary_hover"])
-    accent_soft = hex_to_rgba("#222E12" if use_lime else c["accent"]["soft"])
+    accent_hover = hex_to_rgba("#5B8C00" if (use_lime and is_light) else ("#9FE60F" if use_lime else c["accent"]["primary_hover"]))
+    accent_soft = hex_to_rgba("#ECF7D4" if (use_lime and is_light) else ("#222E12" if use_lime else c["accent"]["soft"]))
     border_focus = accent_primary
 
     return DesignTokens(
@@ -226,20 +277,20 @@ def load_design_tokens(accent_mode: str = "sage", json_path: Path | None = None)
         accent_primary=accent_primary,
         accent_primary_hover=accent_hover,
         accent_soft=accent_soft,
-        on_accent_soft=hex_to_rgba(c["accent"].get("on_soft", "#C5EDC3") if not use_lime else "#E2FF9E"),
+        on_accent_soft=hex_to_rgba(c["accent"].get("on_soft", "#24542E" if is_light else "#C5EDC3") if not use_lime else ("#3F6200" if is_light else "#E2FF9E")),
         accent_vivid=hex_to_rgba(c["accent"]["vivid"]),
         danger=hex_to_rgba(c["status"]["danger"]),
         danger_bg=hex_to_rgba(c["status"]["danger_bg"]),
-        on_danger_bg=hex_to_rgba(c["status"].get("on_danger_bg", "#FFDAD9")),
+        on_danger_bg=hex_to_rgba(c["status"].get("on_danger_bg", "#8E1F24" if is_light else "#FFDAD9")),
         success=hex_to_rgba(c["status"]["success"]),
         success_bg=hex_to_rgba(c["status"]["success_bg"]),
-        on_success_bg=hex_to_rgba(c["status"].get("on_success_bg", "#88F9BA")),
+        on_success_bg=hex_to_rgba(c["status"].get("on_success_bg", "#155D37" if is_light else "#88F9BA")),
         warning=hex_to_rgba(c["status"]["warning"]),
         warning_bg=hex_to_rgba(c["status"]["warning_bg"]),
-        on_warning_bg=hex_to_rgba(c["status"].get("on_warning_bg", "#FFDDB1")),
+        on_warning_bg=hex_to_rgba(c["status"].get("on_warning_bg", "#7D4C08" if is_light else "#FFDDB1")),
         info=hex_to_rgba(c["status"]["info"]),
         info_bg=hex_to_rgba(c["status"]["info_bg"]),
-        on_info_bg=hex_to_rgba(c["status"].get("on_info_bg", "#D3E3FF")),
+        on_info_bg=hex_to_rgba(c["status"].get("on_info_bg", "#1E40AF" if is_light else "#D3E3FF")),
         spacing_xs=float(sp["xs"]),
         spacing_sm=float(sp["sm"]),
         spacing_md=float(sp["md"]),
@@ -254,4 +305,5 @@ def load_design_tokens(accent_mode: str = "sage", json_path: Path | None = None)
         },
         source_path=source,
         accent_mode="lime" if use_lime else "sage",
+        theme_mode="light" if is_light else "dark",
     )

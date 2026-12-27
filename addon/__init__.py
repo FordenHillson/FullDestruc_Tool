@@ -5,7 +5,7 @@ from __future__ import annotations
 bl_info = {
     "name": "FullDestruc Tool",
     "author": "FullDestruc Team",
-    "version": (0, 2, 0),
+    "version": (0, 2, 2),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar (N-Panel) > FullDestruc | Alt+Shift+Q | PySide6 Window",
     "description": "Fast multi-object Apple Bite boolean cutting, protected original vault, rebar, fracture, brick, FDST naming and cleanup tools",

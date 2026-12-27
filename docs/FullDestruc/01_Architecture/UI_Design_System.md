@@ -155,6 +155,43 @@ flowchart LR
 ### 7.3 ผลทดสอบยืนยัน (Blender 5.2.2 LTS)
 - `tests/test_gpu_ui.py`: ผ่าน **4/4** tests (`0.143s`)
 - ตรวจโหลดฟอนต์ผ่าน **6/6** ไฟล์, ตรวจสอบ Material Symbols ผ่านครบ **44/44** glyphs (`Batch Pipeline` ใช้ font glyphs ครบ `35/35` และ `fallback_vec=0`)
-- **ข้อสังเกตก่อน Merge เข้า `main`:** `MaterialSymbolsOutlined.ttf` ตัวเต็มมีขนาด ~10.7 MB สามารถ subset ให้เหลือเฉพาะ 44 glyphs ที่ใช้ (~30 KB) ได้หากต้องการลดขนาดแพ็กเกจ Extension
+- **ข้อสังเกตก่อน Merge เข้า `main`:** `MaterialSymbolsOutlined.ttf` ตัวเต็มมีขนาด ~10.7 MB สามารถ subset ให้เหลือเฉพาะ 46 glyphs ที่ใช้ (~30 KB) ได้หากต้องการลดขนาดแพ็กเกจ Extension
+
+---
+
+## 8. Batch Micro-Interactions, Native Interaction Behavior & Settings Menu (`v0.2.2`)
+
+> [!NOTE]
+> ออกแบบสเปกบน Stitch Project `5444072172022059116` ครบทั้ง 4 บอร์ด (`04f Batch — Micro-Interactions Spec`, `04g Batch — Interaction Behavior Spec`, `05a Settings Menu — Wireframe`, `05b Settings Menu — High-Fi UI & Micro-Interactions`) ก่อนลงมือเขียนโค้ดและปล่อย Release `v0.2.2`
+
+### 8.1 Batch UI Micro-Interactions (8 จุด — On-Demand 60fps · 0% Idle CPU)
+- **Animation & Pulse Engine (`addon/ui/gpu_ui/host.py`):** รองรับความเร็วแยกตาม key (`_anim_speeds`) และ one-shot quadratic ease-out decay pulses (`trigger_pulse()`), หยุด `bpy.app.timers` อัตโนมัติเมื่อ settle
+- **8 Micro-Interactions (`widgets.py`, `gpu_batch_view.py`):**
+  1. **Sliding Segmented Indicator** (`Scope Bar` & `Pipeline / Prep & DB / Results` tabs, `~140ms`)
+  2. **Smooth Accordion Expand & Card Hover** (การ์ด S1–S9 ขยายความสูง `~180ms` พร้อม fade outline/divider คง 1 draw call)
+  3. **Tactile Button Hover & Press Detent** (`~100ms` color cross-fade + `0.8px` inward press inset)
+  4. **Mechanical Switch Mid-Travel Squish** (`+2.5px` horizontal pill squish + hover ring)
+  5. **Checkbox Scale-Pop & Number Stepper Sage Flash** (`180ms` border pulse เมื่อคลิก `-`/`+`)
+  6. **Preflight `Fix →` Arrow Nudge & Target Card Focus Pulse** (`+3px` hover nudge + `450ms` Sage border pulse บนการ์ด S2/S8)
+  7. **Hold-to-Confirm Leading Edge & Smooth Rewind** (`120ms` rewind เมื่อปล่อยก่อนครบ + quick-tap pill hint `1.4s`)
+  8. **Running Progress Shimmer & Active Step Breathing Border** (sheen ไหลผ่าน 8px bar + breathing `border_focus` + check fade-in)
+
+### 8.2 Native Interaction Behavior (Zero Blender Popups)
+- **Two-Layer Batched Overlay (`host.py`, `widgets.py`):** แยก Layer 2 (`overlay_renderer` + `_overlay_hits`) สำหรับ Floating Popover, Hold Hint Pill, และ Scrollbar Thumb พร้อม priority hit-testing และ dismiss เมื่อคลิกนอกกรอบ/`ESC`
+- **Floating Dropdown Menu (`ui.dropdown`):** ใช้แทนการ cycle ค่าในทั้ง 4 จุด (`S4 Mode`, `S7 Resolution` 256–4096 px, `Auto Update`, `Advanced Presets`)
+- **Direct Inline Text Input (`ui.text_input`):** พิมพ์ตรงในช่อง `S2 Input Name` และ `New Preset Name` พร้อม blinking caret, `Ctrl+A`/`Ctrl+C`/`Ctrl+V`, `Enter`/`ESC` โดยดักจับคีย์บอร์ดใน router ไม่ให้หลุดไปโดน Viewport shortcuts
+- **Inline Number Edit + Drag Scrub (`ui.number_box`):** รองรับ `-`/`+`, ลากซ้าย-ขวา (`>= 4px`, `Shift` = fine 0.1×), และคลิกเดียวเพื่อพิมพ์เลขตรงๆ (`LOD` 1–4, `Stop` 10–5000, `Min`, `Max`)
+- **Overlay Scrollbar Thumb:** แถบเลื่อนบาง `4px` มุมขวาเมื่อเนื้อหายาวเกินจอ รองรับทั้ง wheel fade-in และคลิกลากโดยตรง
+
+### 8.3 Top-Right Settings Menu (Option A — Floating Popover)
+- แทนที่ปุ่ม debug `1.15ms` / `Lime` มุมขวาบนของ `panel_gpu_demo.py` ด้วยปุ่ม **`[⚙]` (`hdr:settings`)** ที่กาง Floating Popover (`224px`) บน Layer 2 Overlay:
+  - **Theme (`Dark | Light`):** เพิ่ม Editorial Low-Glare Light Palette ใน `theme.py` + ไอคอน `dark_mode`/`light_mode` ใน `fonts.py`
+  - **UI Scale (`85% | 100% | 115% | 125%` + `Reset`):** ปรับขนาด UI จริงผ่าน `eff_scale = ui_scale * user_scale` พร้อม `Reset` เมื่อ `!= 100%`
+  - **Version Strip Footer:** แถบป้าย `v0.2.2` (อ่านจาก `addon/blender_manifest.toml`) คู่กับวันที่ของเวอร์ชัน (`2026-12-27`)
+
+### 8.4 ผลทดสอบยืนยัน (`v0.2.2` บน Blender 5.2.2 LTS)
+- `tests/test_gpu_ui.py`: ผ่าน **7/7** tests (`0.391s`) ครอบคลุม micro-interactions, exhaustive click audit (> 50 widgets), floating dropdowns, direct inline typing, number drag scrub/clamping, และ Settings Popover (Dark/Light + Scale + Version Strip)
+- แก้ bug ที่พบระหว่างเทส: Scope Bar enum (`ACTIVE_COLLECTION`), `S7 Resolution` (`IntProperty`), และ `S5 LOD` clamp (`1–4`)
+
 
 

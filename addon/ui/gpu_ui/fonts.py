@@ -82,6 +82,8 @@ ICON_GLYPHS: dict[str, str] = {
     "target": "\ue55c",          # my_location
     "cancel_circle": "\ue888",   # cancel
     "settings": "\ue8b8",        # settings
+    "dark_mode": "\ue51c",       # dark_mode
+    "light_mode": "\ue518",      # light_mode
 }
 
 _LOADED_IDS: dict[str, int] = {}

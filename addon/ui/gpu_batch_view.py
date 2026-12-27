@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Callable
 
 import bpy
@@ -17,6 +18,7 @@ import bpy
 from ..core import batch_presets, batch_registry, batch_size_grade
 from . import batch_size_overlay
 from .gpu_ui import Rect, UIBuilder, WidgetHit
+from .gpu_ui.widgets import lerp_rgba, scale_alpha
 
 _LOG = logging.getLogger(__name__)
 _SUB_TAB = "PIPELINE"  # "PIPELINE" | "PREP" | "RESULTS"
@@ -41,6 +43,14 @@ _AUTO_UPDATE_LABELS: dict[str, str] = {
     "1D": "Daily",
 }
 
+_SCOPE_LABELS: dict[str, str] = {
+    "SELECTED": "Selected",
+    "ACTIVE_COLLECTION": "Collection",
+    "SCENE": "Scene",
+}
+
+_BAKE_RES_PRESETS: tuple[int, ...] = (256, 512, 1024, 2048, 4096)
+
 
 def set_batch_sub_tab(tab: str) -> None:
     global _SUB_TAB
@@ -56,7 +66,7 @@ def _scope_target_count(context: bpy.types.Context, scope: str) -> int:
     sc = str(scope or "SELECTED").upper()
     if sc == "SELECTED":
         return sum(1 for o in (getattr(context, "selected_objects", None) or ()) if o.type == "MESH")
-    if sc == "COLLECTION":
+    if sc in {"ACTIVE_COLLECTION", "COLLECTION"}:
         col = getattr(context, "collection", None)
         return sum(1 for o in col.all_objects if o.type == "MESH") if col is not None else 0
     return sum(1 for o in context.scene.objects if o.type == "MESH")
@@ -172,7 +182,7 @@ def _draw_sticky_run_header(
         ui.text(cx, y, f"{props.progress_label or 'Running Batch'} ({cur}/{total})", style="mono", color=t.text_primary, max_w=cw - ui.px(40))
         ui.text(cx + cw, y, f"{int(round(smooth_pct * 100))}%", style="mono", color=t.accent_primary, align="RIGHT")
         y -= ui.px(14)
-        ui.progress_bar(cx, y, cw, ui.px(8), smooth_pct)
+        ui.progress_bar(cx, y, cw, ui.px(8), smooth_pct, shimmer=True)
         y -= ui.px(18)
         act_obj = getattr(context, "active_object", None)
         obj_hint = f"{act_obj.name} · step {cur}/{total}" if act_obj is not None else f"Processing step {cur}/{total}"
@@ -211,9 +221,9 @@ def _draw_sticky_run_header(
         y,
         cw,
         ui.px(34),
-        [("SELECTED", "", "scope_sel"), ("COLLECTION", "", "folder_copy"), ("SCENE", "", "globe")],
+        [("SELECTED", "", "scope_sel"), ("ACTIVE_COLLECTION", "", "folder_copy"), ("SCENE", "", "globe")],
         scope,
-        on_select=lambda k: (setattr(props, "scope", k), set_status(f"Scope: {k}")),
+        on_select=lambda k: (setattr(props, "scope", k), set_status(f"Scope: {_SCOPE_LABELS.get(k, k)}")),
     )
 
     # 2. Left-aligned Scope Target Readout directly below Scope bar
@@ -222,35 +232,40 @@ def _draw_sticky_run_header(
     ui.text(
         cx + ui.px(2),
         y + ui.px(2),
-        f"{scope.title()} · {target_cnt} {noun}",
+        f"{_SCOPE_LABELS.get(scope, scope.title())} · {target_cnt} {noun}",
         style="mono",
         color=t.warning if target_cnt == 0 else t.text_secondary,
         max_w=cw - ui.px(4),
     )
 
-    # 3. Clickable Preflight Warning Banner (Amber / Danger) with vector arrow icon
+    # 3. Clickable Preflight Warning Banner (Amber / Danger) with vector arrow icon & hover nudge
     if checks:
         y -= ui.px(6) + ui.px(28)
         is_err = checks[0].level == "ERROR"
-        bg = t.danger_bg if is_err else t.warning_bg
+        is_fix_hov = ui.hovered_id == "bt:preflight_fix"
+        fix_t = ui.anim_float("bt:fix_nudge", 1.0 if is_fix_hov else 0.0, speed=22.0)
+        base_bg = t.danger_bg if is_err else t.warning_bg
         bd = t.danger if is_err else t.warning
         fg = t.on_danger_bg if is_err else t.on_warning_bg
-        ui.rect(cx, y, cw, ui.px(28), fill=bg, radius=ui.px(8), border_color=bd, border_width=ui.px(1))
+        bg = lerp_rgba(base_bg, (bd[0], bd[1], bd[2], 0.24), fix_t * 0.45)
+        ui.rect(cx, y, cw, ui.px(28), fill=bg, radius=ui.px(8), border_color=lerp_rgba(bd, fg, fix_t * 0.35), border_width=ui.px(1))
         ui.icon("warn", cx + ui.px(14), y + ui.px(14), ui.px(13), bd)
         msg = checks[0].message
         ui.text(cx + ui.px(26), y + ui.px(8), msg, style="caption", color=fg, max_w=max(ui.px(40), cw - ui.px(74)))
         ui.text(cx + cw - ui.px(22), y + ui.px(8), "Fix", style="caption", color=bd, align="RIGHT")
-        ui.icon("arrow_right", cx + cw - ui.px(12), y + ui.px(14), ui.px(12), bd)
+        ui.icon("arrow_right", cx + cw - ui.px(12) + ui.px(3.0) * fix_t, y + ui.px(14), ui.px(12), bd)
 
         def _smart_fix(m: str = msg) -> None:
             low = m.lower()
             if "rename" in low or "input name" in low:
                 set_batch_sub_tab("PIPELINE")
                 props.show_step_rename = True
+                ui.trigger_pulse("bt:focus:S2", 0.45)
                 set_status("Opened S2 Rename to set Input Name")
             elif "export" in low:
                 set_batch_sub_tab("PIPELINE")
                 props.show_step_export = True
+                ui.trigger_pulse("bt:focus:S8", 0.45)
                 set_status("Opened S8 Export to set Export Path")
             else:
                 set_batch_sub_tab("PREP")
@@ -341,17 +356,34 @@ def _draw_pipeline_cards(
         is_on = bool(getattr(step_pg, "enabled", False)) if step_pg is not None else False
         is_open = bool(getattr(props, show_prop, False))
         s9_dep = attr == "meta_file" and not bool(props.export.enabled)
-        detail_h = _step_detail_height(ui, props, attr) if is_open else (ui.px(22) if s9_dep else 0.0)
 
-        ch = hdr_h + detail_h + (ui.px(8) if is_open else (ui.px(4) if detail_h > 0 else 0.0))
+        open_t = ui.anim_float(f"bt:acc:{code}", 1.0 if is_open else 0.0, speed=14.0)
+        hdr_hov = ui.anim_float(f"bt:hdr:{code}", 1.0 if ui.hovered_id == f"bt:exp:{code}" else 0.0, speed=22.0)
+        focus_t = ui.pulse(f"bt:focus:{code}")
+
+        full_detail_h = _step_detail_height(ui, props, attr)
+        if open_t > 0.01:
+            detail_h = full_detail_h * open_t + ui.px(8) * open_t
+        elif s9_dep:
+            detail_h = ui.px(26)
+        else:
+            detail_h = 0.0
+
+        ch = hdr_h + detail_h
         cy = y - ch
-        # Stitch: collapsed cards are borderless bg-card; expanded cards have crisp border-outline
-        _card(ui, cx, cy, cw, ch, outlined=is_open)
+
+        # Subtle hover lift (#1F2228 -> #23272F) + smooth outline fade + Preflight target focus pulse
+        card_fill = lerp_rgba(t.bg_card, t.bg_control, hdr_hov * 0.45)
+        base_bd = scale_alpha(t.border_default, max(open_t, hdr_hov * 0.55))
+        card_bd = lerp_rgba(base_bd, t.accent_primary, focus_t)
+        card_bw = ui.px(1.0 + 0.8 * focus_t) if (card_bd[3] > 0.02 or focus_t > 0.01) else 0.0
+        ui.rect(cx, cy, cw, ch, fill=card_fill, radius=ui.px(12), border_color=card_bd, border_width=card_bw)
 
         # Header row: [chevron] [Sage step icon] [Left-aligned title] ... [Switch]
         hy = y - hdr_h
         ic_y = hy + hdr_h * 0.5
-        ui.icon("chevron_d" if is_open else "chevron_r", ix + ui.px(5), ic_y, ui.px(10), t.text_secondary if is_open else t.text_muted)
+        chev_col = lerp_rgba(t.text_muted, t.text_secondary, max(open_t, hdr_hov))
+        ui.icon("chevron_d" if open_t >= 0.5 else "chevron_r", ix + ui.px(5), ic_y, ui.px(10), chev_col)
         ui.icon(icon_name, ix + ui.px(22), ic_y, ui.px(14), t.accent_primary if is_on else t.text_muted)
         ui.text(
             ix + ui.px(36),
@@ -377,14 +409,15 @@ def _draw_pipeline_cards(
 
         ui.switch_row(f"bt:en:{code}", cx + cw - p - ui.px(36), hy + ui.px(6), ui.px(36), ui.px(24), "", is_on, _toggle_step)
 
-        if s9_dep and not is_open:
+        if s9_dep and open_t <= 0.01:
             ui.icon("link_off", ix + ui.px(22), cy + ui.px(13), ui.px(12), t.text_muted)
             ui.text(ix + ui.px(36), cy + ui.px(8), "Requires S8 Export", style="caption", color=t.text_muted, max_w=iw - ui.px(40))
-        elif is_open:
-            # Stitch internal divider between expanded step header and controls (border-t border-outline)
+        elif open_t > 0.05:
+            # Stitch internal divider fades in smoothly; body reveals cleanly once card is nearly open (keeps 1 GPU batch)
             div_y = hy - ui.px(1)
-            ui.rect(ix, div_y, iw, ui.px(1), fill=t.border_default)
-            _draw_step_body(ui, props, attr, ix, div_y - ui.px(6), iw, safe_op, op_poll)
+            ui.rect(ix, div_y, iw, ui.px(1), fill=scale_alpha(t.border_default, open_t))
+            if open_t >= 0.72:
+                _draw_step_body(ui, props, attr, ix, div_y - ui.px(6), iw, safe_op, op_poll)
 
         y = cy - card_gap
 
@@ -403,30 +436,21 @@ def _draw_step_body(
 ) -> None:
     t = ui.t
     if attr == "gen_convex":
-        # Row 1: Mode + Stitch bordered panel dropdown button with arrow
+        # Row 1: Mode + Native Floating GPU Dropdown Menu
         r1 = top_y - ui.px(26)
         ui.text(x, r1 + ui.px(7), "Mode", style="caption", color=t.text_secondary)
-
-        def _cycle_convex_mode() -> None:
-            items = [it.identifier for it in props.gen_convex.bl_rna.properties["convex_mode"].enum_items]
-            if items:
-                cur = str(props.gen_convex.convex_mode)
-                nxt = items[(items.index(cur) + 1) % len(items)] if cur in items else items[0]
-                props.gen_convex.convex_mode = nxt
-
-        ui.button(
+        convex_opts = [(it.identifier, it.name) for it in props.gen_convex.bl_rna.properties["convex_mode"].enum_items]
+        ui.dropdown(
             "bt:s4_mode",
-            x + w - ui.px(92),
+            x + w - ui.px(100),
             r1,
-            ui.px(92),
+            ui.px(100),
             ui.px(26),
+            convex_opts,
             str(props.gen_convex.convex_mode),
-            variant="panel",
-            on_click=_cycle_convex_mode,
-            radius=ui.px(7),
+            on_select=lambda k: setattr(props.gen_convex, "convex_mode", k),
             style="subhead",
-            icon_right="dropdown",
-            align="LEFT",
+            menu_min_w=ui.px(130),
         )
         # Row 2: Clickable Material swatch input + outline folder button (both open GPU MAT Modal)
         r2 = r1 - ui.px(38)
@@ -495,8 +519,13 @@ def _draw_step_body(
             "LOD",
             str(props.lod.lod_count),
             on_dec=lambda: setattr(props.lod, "lod_count", max(1, int(props.lod.lod_count) - 1)),
-            on_inc=lambda: setattr(props.lod, "lod_count", min(8, int(props.lod.lod_count) + 1)),
-            on_edit=safe_op("fdt.batch_edit_number", "Edit LOD Count", field="LOD_COUNT"),
+            on_inc=lambda: setattr(props.lod, "lod_count", min(4, int(props.lod.lod_count) + 1)),
+            raw_value=float(props.lod.lod_count),
+            min_val=1.0,
+            max_val=4.0,
+            step=1.0,
+            is_int=True,
+            on_change=lambda v: setattr(props.lod, "lod_count", int(round(v))),
         )
         ui.number_box(
             "bt:s5_stop",
@@ -508,7 +537,12 @@ def _draw_step_body(
             str(props.lod.lod_face_stop),
             on_dec=lambda: setattr(props.lod, "lod_face_stop", max(10, int(props.lod.lod_face_stop) - 20)),
             on_inc=lambda: setattr(props.lod, "lod_face_stop", min(5000, int(props.lod.lod_face_stop) + 20)),
-            on_edit=safe_op("fdt.batch_edit_number", "Edit Face Stop", field="LOD_STOP"),
+            raw_value=float(props.lod.lod_face_stop),
+            min_val=10.0,
+            max_val=5000.0,
+            step=20.0,
+            is_int=True,
+            on_change=lambda v: setattr(props.lod, "lod_face_stop", int(round(v))),
         )
         r2 = r1 - ui.px(30)
         ui.switch_row(
@@ -562,20 +596,17 @@ def _draw_step_body(
         ui.segmented("bt:s2_mode", x, r1, w, ui.px(28), [("DEFAULT", "Def"), ("FDST", "FDST"), ("DST", "DST")], str(props.fix_name.mode), on_select=lambda k: setattr(props.fix_name, "mode", k))
         if str(props.fix_name.mode) in {"FDST", "DST"}:
             r2 = r1 - ui.px(34)
-            cur_in = props.fix_name.input_name.strip()
-            lbl = cur_in if cur_in else "Input Name (click to edit)..."
-            ui.button(
+            ui.text_input(
                 "bt:s2_input",
                 x,
                 r2,
                 w,
                 ui.px(28),
-                lbl,
-                variant="danger" if not cur_in else "panel",
-                on_click=safe_op("fdt.batch_edit_text", "Edit S2 Input Name", field="INPUT_NAME"),
-                radius=ui.px(7),
+                props.fix_name.input_name,
+                placeholder="Input Name (click to type)...",
+                on_commit=lambda v: setattr(props.fix_name, "input_name", v.strip()),
+                danger_if_empty=True,
                 style="caption",
-                align="LEFT",
             )
     elif attr == "fix_geometry":
         r1 = top_y - ui.px(24)
@@ -590,26 +621,18 @@ def _draw_step_body(
     elif attr == "bake_mlod":
         r1 = top_y - ui.px(26)
         ui.text(x, r1 + ui.px(7), "Resolution", style="caption", color=t.text_secondary)
-
-        def _cycle_res() -> None:
-            items = [it.identifier for it in props.bake_mlod.bl_rna.properties["resolution"].enum_items]
-            if items:
-                cur = str(props.bake_mlod.resolution)
-                props.bake_mlod.resolution = items[(items.index(cur) + 1) % len(items)] if cur in items else items[0]
-
-        ui.button(
+        res_opts = [(str(r), f"{r} px") for r in _BAKE_RES_PRESETS]
+        ui.dropdown(
             "bt:s7_res",
-            x + w - ui.px(92),
+            x + w - ui.px(96),
             r1,
-            ui.px(92),
+            ui.px(96),
             ui.px(26),
-            str(props.bake_mlod.resolution),
-            variant="panel",
-            on_click=_cycle_res,
-            radius=ui.px(7),
-            style="subhead",
-            icon_right="dropdown",
-            align="LEFT",
+            res_opts,
+            str(int(props.bake_mlod.resolution)),
+            on_select=lambda k: setattr(props.bake_mlod, "resolution", int(k)),
+            style="mono",
+            menu_min_w=ui.px(110),
         )
         r2 = r1 - ui.px(26)
         ui.switch_row("bt:s7_cp", x, r2, w, ui.px(22), "Custom Bake Path", bool(props.bake_mlod.use_custom_bake_path), lambda: setattr(props.bake_mlod, "use_custom_bake_path", not bool(props.bake_mlod.use_custom_bake_path)), label_color=t.text_secondary)
@@ -738,7 +761,12 @@ def _draw_prep_and_db(
         f"{float(prep.size_min):.2f}m",
         on_dec=lambda: setattr(prep, "size_min", round(max(0.0, float(prep.size_min) - 0.05), 2)),
         on_inc=lambda: setattr(prep, "size_min", round(min(float(prep.size_max), float(prep.size_min) + 0.05), 2)),
-        on_edit=safe_op("fdt.batch_edit_number", "Edit Min Size", field="SIZE_MIN"),
+        raw_value=float(prep.size_min),
+        min_val=0.0,
+        max_val=float(prep.size_max),
+        step=0.05,
+        is_int=False,
+        on_change=lambda v: setattr(prep, "size_min", round(float(v), 2)),
     )
     ui.number_box(
         "bt:sz_max",
@@ -750,7 +778,12 @@ def _draw_prep_and_db(
         f"{float(prep.size_max):.2f}m",
         on_dec=lambda: setattr(prep, "size_max", round(max(float(prep.size_min), float(prep.size_max) - 0.25), 2)),
         on_inc=lambda: setattr(prep, "size_max", round(min(100.0, float(prep.size_max) + 0.25), 2)),
-        on_edit=safe_op("fdt.batch_edit_number", "Edit Max Size", field="SIZE_MAX"),
+        raw_value=float(prep.size_max),
+        min_val=float(prep.size_min),
+        max_val=100.0,
+        step=0.25,
+        is_int=False,
+        on_change=lambda v: setattr(prep, "size_max", round(float(v), 2)),
     )
 
     grades = batch_size_overlay.collect_scene_size_grades(context.scene, float(prep.size_min), float(prep.size_max))
@@ -831,26 +864,18 @@ def _draw_prep_and_db(
     cy -= g + ui.px(26)
     ui.text(ix, cy + ui.px(7), "Auto Update", style="caption", color=t.text_secondary)
     cur_auto = str(getattr(gm, "auto_update", "OFF"))
-    auto_keys = ("OFF", "STARTUP", "3H", "1D")
-
-    def _cycle_auto_update() -> None:
-        nxt = auto_keys[(auto_keys.index(cur_auto) + 1) % len(auto_keys)] if cur_auto in auto_keys else "OFF"
-        gm.auto_update = nxt
-        set_status(f"Auto Update: {_AUTO_UPDATE_LABELS.get(nxt, nxt)}")
-
-    ui.button(
+    auto_opts = [(k, _AUTO_UPDATE_LABELS[k]) for k in ("OFF", "STARTUP", "3H", "1D")]
+    ui.dropdown(
         "bt:gm_auto",
-        ix + iw - ui.px(96),
+        ix + iw - ui.px(100),
         cy,
-        ui.px(96),
+        ui.px(100),
         ui.px(26),
-        _AUTO_UPDATE_LABELS.get(cur_auto, cur_auto),
-        variant="panel",
-        on_click=_cycle_auto_update,
-        radius=ui.px(7),
+        auto_opts,
+        cur_auto,
+        on_select=lambda k: (setattr(gm, "auto_update", k), set_status(f"Auto Update: {_AUTO_UPDATE_LABELS.get(k, k)}")),
         style="subhead",
-        icon_right="dropdown",
-        align="LEFT",
+        menu_min_w=ui.px(116),
     )
 
     # --- Card 3: Advanced Presets ---
@@ -865,32 +890,21 @@ def _draw_prep_and_db(
 
     enum_items = batch_presets.enum_items(props, context)
     cur_preset_id = str(getattr(props, "active_preset", batch_presets.NONE_ID) or batch_presets.NONE_ID)
-    cur_preset_lbl = next((lbl for ident, lbl, *_r in enum_items if ident == cur_preset_id), "(None)")
-
-    def _cycle_preset() -> None:
-        ids = [ident for ident, *_r in enum_items]
-        if len(ids) <= 1:
-            set_status("No saved presets yet")
-            return
-        nxt = ids[(ids.index(cur_preset_id) + 1) % len(ids)] if cur_preset_id in ids else ids[0]
-        props.active_preset = nxt
-        set_status(f"Preset: {nxt}")
+    preset_opts = [(ident, lbl) for ident, lbl, *_r in enum_items] or [(batch_presets.NONE_ID, "(None)")]
 
     cy -= g + ui.px(28)
     has_preset = cur_preset_id not in {"", batch_presets.NONE_ID}
-    ui.button(
+    ui.dropdown(
         "bt:preset_pick",
         ix,
         cy,
         iw - ui.px(68),
         ui.px(28),
-        cur_preset_lbl,
-        variant="panel",
-        on_click=_cycle_preset,
-        radius=ui.px(7),
+        preset_opts,
+        cur_preset_id,
+        on_select=lambda k: (setattr(props, "active_preset", k), set_status(f"Preset: {k}")),
         style="subhead",
-        icon_right="dropdown",
-        align="LEFT",
+        menu_min_w=iw - ui.px(68),
     )
     ui.button(
         "bt:preset_save",
@@ -915,22 +929,20 @@ def _draw_prep_and_db(
         duration=0.8,
         enabled=has_preset,
         icon_name="trash",
+        hint_text="Hold 0.8s to delete",
     )
 
     cy -= ui.px(6) + ui.px(26)
-    p_name = props.preset_name.strip() or "New Preset Name (click to type)..."
-    ui.button(
+    ui.text_input(
         "bt:preset_name",
         ix,
         cy,
         iw,
         ui.px(26),
-        p_name,
-        variant="panel",
-        on_click=safe_op("fdt.batch_edit_text", "Edit Preset Name", field="PRESET_NAME"),
-        radius=ui.px(7),
+        props.preset_name,
+        placeholder="New Preset Name (click to type)...",
+        on_commit=lambda v: setattr(props, "preset_name", v.strip()),
         style="caption",
-        align="LEFT",
     )
 
     if has_status:
@@ -1079,6 +1091,7 @@ def _draw_results(
         duration=0.8,
         enabled=bool(raw),
         icon_name="cleanup",
+        hint_text="Hold 0.8s to clear",
     )
     return fy
 
@@ -1103,8 +1116,11 @@ def _draw_running_steps_list(ui: UIBuilder, props, cx: float, y: float, cw: floa
         is_done = is_on and active_idx >= 0 and idx < active_idx
 
         y -= row_h
+        done_t = ui.anim_float(f"bt:done:{code}", 1.0 if is_done else 0.0, speed=16.0)
         if is_active:
-            ui.rect(cx, y, cw, row_h, fill=t.accent_soft, radius=ui.px(10), border_color=t.border_focus, border_width=ui.px(1.2))
+            breath = 0.55 + 0.45 * math.sin(ui.anim_phase * 0.65)
+            act_bd = lerp_rgba(t.border_focus, t.accent_primary, breath * 0.55)
+            ui.rect(cx, y, cw, row_h, fill=t.accent_soft, radius=ui.px(10), border_color=act_bd, border_width=ui.px(1.2))
             ic_col = t.accent_primary
             tx_col = t.on_accent_soft
         else:
@@ -1119,8 +1135,8 @@ def _draw_running_steps_list(ui: UIBuilder, props, cx: float, y: float, cw: floa
         rx = cx + cw - ui.px(18)
         if is_active:
             ui.spinner(rx, mid_y, ui.px(6), t.accent_primary)
-        elif is_done:
-            ui.icon("check_circle", rx, mid_y, ui.px(14), t.success)
+        elif is_done or done_t > 0.05:
+            ui.icon("check_circle", rx, mid_y, ui.px(14), scale_alpha(t.success, max(0.2, done_t)))
         elif is_on:
             ui.icon("clock", rx, mid_y, ui.px(13), t.text_muted)
         else:

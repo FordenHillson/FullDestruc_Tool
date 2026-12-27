@@ -6,17 +6,45 @@ Mirrors FullDestruc_Tool's real 8-tool N-Panel without modifying ``panel_n.py``.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+import re
 from typing import Callable
 
 import bpy
 
 from ..core import apple_bite
 from . import gpu_batch_view
-from .gpu_ui import GPUNPanelHost, UIBuilder, get_active_host
+from .gpu_ui import GPUNPanelHost, Rect, UIBuilder, WidgetHit, get_active_host
+from .gpu_ui.widgets import lerp_rgba, scale_alpha
 
 _LOG = logging.getLogger(__name__)
 
 _TAB_CATEGORY = "FDT UI POC"
+_VERSION_DATE = "2026-12-27"
+_SCALE_PRESETS: tuple[tuple[float, str], ...] = (
+    (0.85, "85%"),
+    (1.00, "100%"),
+    (1.15, "115%"),
+    (1.25, "125%"),
+)
+_CACHED_VERSION: str | None = None
+
+
+def _get_addon_version() -> str:
+    global _CACHED_VERSION
+    if _CACHED_VERSION is not None:
+        return _CACHED_VERSION
+    manifest = Path(__file__).resolve().parents[1] / "blender_manifest.toml"
+    ver = "0.2.0"
+    if manifest.is_file():
+        try:
+            m = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.MULTILINE)
+            if m:
+                ver = m.group(1).strip()
+        except OSError:
+            pass
+    _CACHED_VERSION = ver
+    return ver
 
 _TOOLS: tuple[tuple[str, str, str], ...] = (
     ("APPLE_BITE", "apple_bite", "Apple Bite"),
@@ -144,45 +172,30 @@ def _draw_poc_layout(
     cw = max(ui.px(120), (origin_x + w) - cx - pad)
     y = top_y
 
-    # Header bar: Title (headline-md 18px) + Sage/Lime toggle + live draw ms badge + bottom outline divider
+    # Header bar: Title (headline-md 18px) + Top-Right Settings Gear trigger [⚙] + bottom outline divider
     hdr_h = ui.px(30)
     y -= hdr_h
     ui.text(cx, y + ui.px(7), tool_title, style="title_1", color=t.text_primary)
 
-    accent_w = ui.px(44)
-    accent_lbl = "Lime" if t.accent_mode == "sage" else "Sage"
     host = get_active_host()
-
-    def _toggle_accent() -> None:
-        if host is not None:
-            next_mode = "lime" if host.tokens.accent_mode == "sage" else "sage"
-            host.set_accent(next_mode)
-            _set_status(f"Theme: {next_mode.upper()}")
-
-    ui.button(
-        "hdr:accent",
-        cx + cw - accent_w,
-        y + ui.px(4),
-        accent_w,
-        ui.px(22),
-        accent_lbl,
-        variant="soft",
-        on_click=_toggle_accent,
+    gear_sz = ui.px(26)
+    gear_open = ui.open_dropdown_id == "hdr:settings"
+    trig_rect = ui.button(
+        "hdr:settings",
+        cx + cw - gear_sz,
+        y + ui.px(2),
+        gear_sz,
+        gear_sz,
+        "",
+        variant="soft" if gear_open else "ghost",
+        on_click=lambda: ui.toggle_dropdown("hdr:settings"),
         radius=ui.px(6),
-        style="caption",
+        icon_name="settings",
+        icon_color=t.accent_primary if gear_open else t.text_secondary,
     )
+    if gear_open:
+        _draw_settings_popover(ui, host, trig_rect)
 
-    ms_txt = f"{host.last_draw_ms:.2f}ms" if host is not None else "0.00ms"
-    ms_w = ui.px(46)
-    ui.rect(cx + cw - accent_w - ms_w - ui.px(4), y + ui.px(4), ms_w, ui.px(22), fill=t.success_bg, radius=ui.px(6))
-    ui.text(
-        cx + cw - accent_w - ms_w * 0.5 - ui.px(4),
-        y + ui.px(9),
-        ms_txt,
-        style="caption",
-        color=t.success,
-        align="CENTER",
-    )
     y -= ui.px(8)
     ui.rect(cx, y, cw, ui.px(1), fill=t.border_default)
     y -= ui.px(10)
@@ -209,6 +222,137 @@ def _draw_poc_layout(
     used_h = max(rail_h, top_y - y) + pad * 2
     ui.rect(rail_x + rail_w + ui.px(2), top_edge_y - used_h + pad, ui.px(1), used_h - pad * 2, fill=t.border_default)
     return used_h
+
+
+def _draw_settings_popover(ui: UIBuilder, host: GPUNPanelHost | None, trig: Rect) -> None:
+    """Render Option A Floating Settings Popover on Layer 2 overlay (Theme, UI Scale, Version Strip)."""
+    t = ui.t
+    pop_t = ui.anim_float("dd:hdr:settings", 1.0, speed=22.0)
+    px0, _py0, px1, _py1 = ui.panel_bounds
+    pad = ui.px(12)
+    mw = min(ui.px(224), max(ui.px(176), (px1 - px0) - ui.px(16)))
+    mh = ui.px(164)
+    mx = max(px0 + ui.px(8), min(px1 - mw - ui.px(8), trig.x + trig.w - mw))
+    my = trig.y - ui.px(4) - mh + (1.0 - pop_t) * ui.px(6)
+
+    # Clicking the gear trigger while open closes the popover cleanly
+    ui.overlay_hits.append(
+        WidgetHit(widget_id="hdr:settings:close", rect=trig, kind="button", on_click=ui.close_dropdown)
+    )
+    ui.overlay_rect(
+        mx,
+        my,
+        mw,
+        mh,
+        fill=scale_alpha(t.bg_card, max(0.25, pop_t)),
+        radius=ui.px(10),
+        border_color=scale_alpha(t.border_default, max(0.25, pop_t)),
+        border_width=ui.px(1.0),
+    )
+
+    ix = mx + pad
+    iw = mw - pad * 2
+    cy = my + mh - pad
+
+    # --- Section 1: Theme (Dark / Light) ---
+    cy -= ui.px(14)
+    ui.overlay_text(ix, cy + ui.px(1), "Theme", style="caption", color=t.text_secondary)
+
+    seg_h = ui.px(28)
+    cy -= ui.px(6) + seg_h
+    cur_theme = host.theme_mode if host is not None else t.theme_mode
+    theme_opts: tuple[tuple[str, str, str], ...] = (
+        ("dark", "Dark", "dark_mode"),
+        ("light", "Light", "light_mode"),
+    )
+    theme_idx = 0 if cur_theme == "dark" else 1
+    t_slide = ui.anim_float("seg:hdr:theme", float(theme_idx), speed=18.0)
+
+    ui.overlay_rect(ix, cy, iw, seg_h, fill=t.bg_panel, radius=ui.px(7), border_color=t.border_default, border_width=ui.px(1.0))
+    sp = ui.px(3)
+    sg = ui.px(3)
+    sw = (iw - sp * 2 - sg) * 0.5
+    sh = seg_h - sp * 2
+    ui.overlay_rect(ix + sp + t_slide * (sw + sg), cy + sp, sw, sh, fill=t.bg_control, radius=ui.px(5))
+
+    ic_sz = ui.px(13)
+    fsize = ui.font_size("caption")
+    for idx, (k, lbl, ic_n) in enumerate(theme_opts):
+        bx = ix + sp + idx * (sw + sg)
+        wid = f"hdr:theme:{k}"
+        is_hov = ui.hovered_id == wid
+        act_w = max(0.0, 1.0 - abs(float(idx) - t_slide))
+        col = lerp_rgba(t.text_secondary, t.text_primary, max(act_w, 0.85 if is_hov else 0.0))
+        tw = ui.measure_text(lbl, "caption")
+        tot = ic_sz + ui.px(4) + tw
+        sx = bx + max(ui.px(4), (sw - tot) * 0.5)
+        ui.overlay_icon(ic_n, sx + ic_sz * 0.5, cy + seg_h * 0.5, ic_sz, col)
+        ui.overlay_text(sx + ic_sz + ui.px(4), cy + sp + (sh - fsize * 0.72) * 0.5, lbl, style="caption", color=col)
+
+        def _set_t(mode: str = k) -> None:
+            if host is not None:
+                host.set_theme_mode(mode)
+            _set_status(f"Theme: {mode.title()}")
+
+        ui.overlay_hits.append(WidgetHit(widget_id=wid, rect=Rect(bx, cy + sp, sw, sh), kind="segment", on_click=_set_t))
+
+    # --- Section 2: UI Scale (85% / 100% / 115% / 125% + Reset) ---
+    cy -= ui.px(10) + ui.px(14)
+    cur_scale = host.user_scale if host is not None else 1.0
+    scale_flash = ui.pulse("hdr:scale")
+    ui.overlay_text(ix, cy + ui.px(1), "UI Scale", style="caption", color=t.text_secondary)
+    pct_txt = f"{int(round(cur_scale * 100))}%"
+    pct_col = lerp_rgba(t.text_primary, t.accent_primary, scale_flash)
+    ui.overlay_text(ix + iw, cy + ui.px(1), pct_txt, style="mono", color=pct_col, align="RIGHT")
+
+    if abs(cur_scale - 1.0) > 0.01:
+        rst_w = ui.measure_text("Reset", "caption") + ui.px(8)
+        pct_w = ui.measure_text(pct_txt, "mono")
+        rst_x = ix + iw - pct_w - rst_w - ui.px(4)
+        rst_hov = ui.hovered_id == "hdr:scale:reset"
+        ui.overlay_text(rst_x + rst_w * 0.5, cy + ui.px(1), "Reset", style="caption", color=t.accent_primary if rst_hov else t.text_muted, align="CENTER")
+
+        def _reset_scale() -> None:
+            if host is not None:
+                host.set_user_scale(1.0)
+            _set_status("UI Scale: 100%")
+
+        ui.overlay_hits.append(WidgetHit(widget_id="hdr:scale:reset", rect=Rect(rst_x, cy - ui.px(2), rst_w, ui.px(18)), kind="button", on_click=_reset_scale))
+
+    cy -= ui.px(6) + seg_h
+    scale_idx = min(range(len(_SCALE_PRESETS)), key=lambda i: abs(_SCALE_PRESETS[i][0] - cur_scale))
+    s_slide = ui.anim_float("seg:hdr:scale", float(scale_idx), speed=18.0)
+    ui.overlay_rect(ix, cy, iw, seg_h, fill=t.bg_panel, radius=ui.px(7), border_color=t.border_default, border_width=ui.px(1.0))
+    n_sc = len(_SCALE_PRESETS)
+    sc_w = (iw - sp * 2 - sg * (n_sc - 1)) / n_sc
+    ui.overlay_rect(ix + sp + s_slide * (sc_w + sg), cy + sp, sc_w, sh, fill=t.bg_control, radius=ui.px(5))
+
+    for idx, (sc_val, sc_lbl) in enumerate(_SCALE_PRESETS):
+        bx = ix + sp + idx * (sc_w + sg)
+        wid = f"hdr:scale:{sc_val:.2f}"
+        is_hov = ui.hovered_id == wid
+        act_w = max(0.0, 1.0 - abs(float(idx) - s_slide))
+        col = lerp_rgba(t.text_secondary, t.text_primary, max(act_w, 0.85 if is_hov else 0.0))
+        ui.overlay_text(bx + sc_w * 0.5, cy + sp + (sh - fsize * 0.72) * 0.5, sc_lbl, style="caption", color=col, align="CENTER")
+
+        def _set_sc(val: float = sc_val, lbl_s: str = sc_lbl) -> None:
+            if host is not None:
+                host.set_user_scale(val)
+            _set_status(f"UI Scale: {lbl_s}")
+
+        ui.overlay_hits.append(WidgetHit(widget_id=wid, rect=Rect(bx, cy + sp, sc_w, sh), kind="segment", on_click=_set_sc))
+
+    # --- Hairline Divider + Version Strip Footer ---
+    cy -= ui.px(10)
+    ui.overlay_rect(ix, cy, iw, ui.px(1), fill=t.border_default)
+
+    ver_txt = f"v{_get_addon_version()}"
+    pill_h = ui.px(20)
+    cy -= ui.px(8) + pill_h
+    pill_w = ui.measure_text(ver_txt, "mono") + ui.px(14)
+    ui.overlay_rect(ix, cy, pill_w, pill_h, fill=t.accent_soft, radius=pill_h * 0.5, border_color=t.border_focus, border_width=ui.px(1.0))
+    ui.overlay_text(ix + pill_w * 0.5, cy + (pill_h - ui.font_size("mono") * 0.72) * 0.5, ver_txt, style="mono", color=t.on_accent_soft, align="CENTER")
+    ui.overlay_text(ix + iw, cy + (pill_h - ui.font_size("mono") * 0.72) * 0.5, _VERSION_DATE, style="mono", color=t.text_muted, align="RIGHT")
 
 
 def _draw_card_bg(ui: UIBuilder, x: float, bottom_y: float, w: float, h: float) -> None:
