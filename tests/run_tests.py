@@ -39,6 +39,7 @@ else:
 fdt.register()
 
 import test_apple_bite
+import test_debris_clean
 import test_batch_phase1
 import test_batch_phase2
 import test_batch_phase2_runner
@@ -59,6 +60,7 @@ import test_ui_redesign
 
 SUITES = (
     ("apple_bite", test_apple_bite),
+    ("debris_clean", test_debris_clean),
     ("batch_phase1", test_batch_phase1),
     ("batch_phase2", test_batch_phase2),
     ("batch_phase2_runner", test_batch_phase2_runner),

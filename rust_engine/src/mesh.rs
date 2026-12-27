@@ -216,6 +216,30 @@ impl HybridMesh {
         [sum[0] * inv, sum[1] * inv, sum[2] * inv]
     }
 
+    /// Return a point guaranteed to lie strictly INSIDE `poly_idx` — even for concave L/C-shaped N-gons!
+    /// For triangles returns the centroid in O(1); for N >= 4 returns the centroid of the largest
+    /// ear-clipped triangle so concave notches never place the probe point outside the face.
+    pub fn poly_interior_point(&self, poly_idx: usize) -> [f64; 3] {
+        let verts = self.poly_verts(poly_idx);
+        if verts.len() <= 3 {
+            return self.poly_centroid(poly_idx);
+        }
+        let tris = self.triangulate_poly(poly_idx);
+        let mut best_area2 = -1.0f64;
+        let mut best_c = self.poly_centroid(poly_idx);
+        for (vs, _) in tris {
+            let p0 = DVec3::from_array(self.positions[vs[0] as usize]);
+            let p1 = DVec3::from_array(self.positions[vs[1] as usize]);
+            let p2 = DVec3::from_array(self.positions[vs[2] as usize]);
+            let a2 = (p1 - p0).cross(p2 - p0).length_squared();
+            if a2 > best_area2 {
+                best_area2 = a2;
+                best_c = ((p0 + p1 + p2) / 3.0).to_array();
+            }
+        }
+        best_c
+    }
+
     /// Newell's method polygon normal (unit length, or [0,0,1] if degenerate).
     pub fn poly_normal(&self, poly_idx: usize) -> [f64; 3] {
         let verts = self.poly_verts(poly_idx);
@@ -630,6 +654,195 @@ impl HybridMesh {
         }
 
         self.positions = new_positions;
+        self.loop_verts = clean_loop_verts;
+        self.poly_starts = clean_poly_starts;
+        self.uv_layers = clean_uvs;
+        self.loop_normals = clean_normals;
+        self.mat_ids = clean_mat_ids;
+        self.is_cut_face = clean_is_cut;
+    }
+
+    /// Exact 27-neighbor spatial-hash vertex weld within Euclidean distance `eps`.
+    ///
+    /// Unlike `weld_vertices` (single-cell rounding, which can miss pairs straddling a
+    /// half-integer cell boundary), this checks all 27 neighboring cells `(dx, dy, dz in -1..=1)`
+    /// with true Euclidean distance `dist_sq <= eps * eps` and Union-Find transitive merging.
+    /// Preserves all UV layers, material IDs, `is_cut_face`, and per-loop split normals while
+    /// removing degenerate polygons and duplicate unordered-vertex faces.
+    pub fn weld_vertices_exact(&mut self, eps: f64) {
+        let nv = self.positions.len();
+        if nv == 0 || eps <= 0.0 {
+            return;
+        }
+        let cell = eps.max(1e-9);
+        let inv_cell = 1.0 / cell;
+        let eps_sq = eps * eps;
+
+        let mut grid: HashMap<(i64, i64, i64), SmallVec<[usize; 4]>> =
+            HashMap::with_capacity(nv);
+        let mut parent: Vec<usize> = (0..nv).collect();
+
+        fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                let p = parent[x];
+                parent[x] = parent[p];
+                x = p;
+            }
+            x
+        }
+
+        for i in 0..nv {
+            let p = self.positions[i];
+            let gx = (p[0] * inv_cell).floor() as i64;
+            let gy = (p[1] * inv_cell).floor() as i64;
+            let gz = (p[2] * inv_cell).floor() as i64;
+
+            let mut ri = i;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(bucket) = grid.get(&(gx + dx, gy + dy, gz + dz)) {
+                            for &j in bucket {
+                                let q = self.positions[j];
+                                let d0 = p[0] - q[0];
+                                let d1 = p[1] - q[1];
+                                let d2 = p[2] - q[2];
+                                if d0 * d0 + d1 * d1 + d2 * d2 <= eps_sq {
+                                    let rj = find_root(&mut parent, j);
+                                    if ri != rj {
+                                        if rj < ri {
+                                            parent[ri] = rj;
+                                            ri = rj;
+                                        } else {
+                                            parent[rj] = ri;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grid.entry((gx, gy, gz)).or_default().push(i);
+        }
+
+        // Compute averaged representative position per merged cluster for geometric stability
+        let mut cluster_sum: HashMap<usize, ([f64; 3], usize)> = HashMap::with_capacity(nv);
+        for i in 0..nv {
+            let r = find_root(&mut parent, i);
+            let p = self.positions[i];
+            let entry = cluster_sum.entry(r).or_insert(([0.0; 3], 0));
+            entry.0[0] += p[0];
+            entry.0[1] += p[1];
+            entry.0[2] += p[2];
+            entry.1 += 1;
+        }
+
+        let mut root_to_new: HashMap<usize, u32> = HashMap::with_capacity(cluster_sum.len());
+        let mut new_positions: Vec<[f64; 3]> = Vec::with_capacity(cluster_sum.len());
+        let mut remap: Vec<u32> = Vec::with_capacity(nv);
+
+        for i in 0..nv {
+            let r = find_root(&mut parent, i);
+            let new_idx = *root_to_new.entry(r).or_insert_with(|| {
+                let idx = new_positions.len() as u32;
+                let (sum, cnt) = cluster_sum[&r];
+                let inv = 1.0 / (cnt as f64);
+                new_positions.push([sum[0] * inv, sum[1] * inv, sum[2] * inv]);
+                idx
+            });
+            remap.push(new_idx);
+        }
+
+        let num_polys = self.num_polys();
+        let num_uv = self.uv_layers.len();
+        let has_nrms = self.loop_normals.len() == self.loop_verts.len();
+        let mut clean_loop_verts: Vec<u32> = Vec::with_capacity(self.loop_verts.len());
+        let mut clean_poly_starts: Vec<u32> = Vec::with_capacity(num_polys + 1);
+        clean_poly_starts.push(0);
+        let mut clean_uvs: Vec<Vec<[f32; 2]>> = (0..num_uv)
+            .map(|_| Vec::with_capacity(self.loop_verts.len()))
+            .collect();
+        let mut clean_normals: Vec<[f32; 3]> = if has_nrms {
+            Vec::with_capacity(self.loop_verts.len())
+        } else {
+            Vec::new()
+        };
+        let mut clean_mat_ids: Vec<i32> = Vec::with_capacity(num_polys);
+        let mut clean_is_cut: Vec<bool> = Vec::with_capacity(num_polys);
+
+        let mut kept_verts: SmallVec<[u32; 8]> = SmallVec::new();
+        let mut kept_loops: SmallVec<[usize; 8]> = SmallVec::new();
+        let mut seen_faces: std::collections::HashSet<SmallVec<[u32; 4]>> =
+            std::collections::HashSet::with_capacity(num_polys);
+
+        for poly_idx in 0..num_polys {
+            let range = self.poly_loop_range(poly_idx);
+            kept_verts.clear();
+            kept_loops.clear();
+
+            for li in range {
+                let v = remap[self.loop_verts[li] as usize];
+                if !kept_verts.contains(&v) {
+                    kept_verts.push(v);
+                    kept_loops.push(li);
+                }
+            }
+
+            if kept_verts.len() < 3 {
+                continue;
+            }
+            let p0 = DVec3::from_array(new_positions[kept_verts[0] as usize]);
+            let mut area2 = DVec3::ZERO;
+            for k in 1..(kept_verts.len() - 1) {
+                let p1 = DVec3::from_array(new_positions[kept_verts[k] as usize]);
+                let p2 = DVec3::from_array(new_positions[kept_verts[k + 1] as usize]);
+                area2 += (p1 - p0).cross(p2 - p0);
+            }
+            if area2.length_squared() < 1e-16 {
+                continue;
+            }
+
+            let mut face_key: SmallVec<[u32; 4]> = kept_verts.iter().copied().collect();
+            face_key.sort_unstable();
+            if !seen_faces.insert(face_key) {
+                continue;
+            }
+
+            clean_loop_verts.extend_from_slice(&kept_verts);
+            for (layer_idx, dst_layer) in clean_uvs.iter_mut().enumerate() {
+                let src_layer = &self.uv_layers[layer_idx];
+                for &li in &kept_loops {
+                    dst_layer.push(src_layer[li]);
+                }
+            }
+            if has_nrms {
+                for &li in &kept_loops {
+                    clean_normals.push(self.loop_normals[li]);
+                }
+            }
+            clean_poly_starts.push(clean_loop_verts.len() as u32);
+            clean_mat_ids.push(self.mat_ids[poly_idx]);
+            clean_is_cut.push(self.is_cut_face[poly_idx]);
+        }
+
+        // Compact unused vertices (from dropped degenerate/duplicate faces)
+        let mut used_remap = vec![u32::MAX; new_positions.len()];
+        let mut compacted_positions: Vec<[f64; 3]> = Vec::with_capacity(new_positions.len());
+        for v in &mut clean_loop_verts {
+            let old = *v as usize;
+            let mapped = used_remap[old];
+            if mapped == u32::MAX {
+                let idx = compacted_positions.len() as u32;
+                compacted_positions.push(new_positions[old]);
+                used_remap[old] = idx;
+                *v = idx;
+            } else {
+                *v = mapped;
+            }
+        }
+
+        self.positions = compacted_positions;
         self.loop_verts = clean_loop_verts;
         self.poly_starts = clean_poly_starts;
         self.uv_layers = clean_uvs;

@@ -1311,6 +1311,172 @@ def test_29_apply_dissolves_cut_triangulation_and_preserves_untouched_quads() ->
     assert fs_attr is not None, "freestyle_edge missing after triangulation dissolve!"
 
 
+def test_30_edit_source_mode_topology_and_apply() -> None:
+    """Non-destructive Edit Source mode reveals Vault, locks Cutters, and Apply bakes the NEW topology."""
+    from FullDestruc_Tool.core import rust_bridge
+    from FullDestruc_Tool.ui import viewport_hud
+
+    _reset_scene()
+    ctx = bpy.context
+    scene = ctx.scene
+
+    # 4m x 2m x 2m box (X in [-2, 2], Z in [-1, 1])
+    wall = _make_box("EditSrc_Wall", location=(0, 0, 0), scale=(4, 2, 2))
+    ok, msg, sess = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and sess is not None, msg
+    ok, msg, cutter = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Cut_A")
+    assert ok and cutter is not None, msg
+
+    # 1. Enter Edit Source mode
+    ok, msg = apple_bite.enter_edit_source_mode(ctx)
+    assert ok, msg
+    sess_now = session.load_session(scene)
+    assert sess_now is not None and sess_now.editing_source is True
+    assert cutter.hide_select is True, "Cutter should be non-selectable while editing source"
+    cols = sess_now.get_collections()
+    active_root = bpy.data.collections.get(session.ACTIVE_ROOT_NAME)
+    assert active_root is not None and cols["vault"].name in active_root.children
+    assert cols["results"].hide_viewport is True
+    # Viewport Dock resolves to APPLE_EDIT_SOURCE
+    dock_mode, _dock_state = viewport_hud._resolve_dock_mode(ctx)
+    assert dock_mode == "APPLE_EDIT_SOURCE", f"Expected APPLE_EDIT_SOURCE dock mode, got {dock_mode}"
+
+    # 2. Edit source topology: extrude top face up by +3.0m (max Z jumps from 1.0 -> 4.0)
+    if ctx.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bm = bmesh.new()
+    bm.from_mesh(wall.data)
+    top_faces = [f for f in bm.faces if f.normal.z > 0.5]
+    assert top_faces, "Expected top face on wall"
+    ret = bmesh.ops.extrude_face_region(bm, geom=top_faces)
+    extruded_verts = [g for g in ret["geom"] if isinstance(g, bmesh.types.BMVert)]
+    bmesh.ops.translate(bm, verts=extruded_verts, vec=(0.0, 0.0, 3.0))
+    bm.to_mesh(wall.data)
+    bm.free()
+    wall.data.update()
+    assert len(wall.data.vertices) == 12, f"Expected 12 verts after extrude, got {len(wall.data.vertices)}"
+
+    # 3. Exit Edit Source -> Vault parked back under Pass, Cutter selectable again
+    ok, msg = apple_bite.exit_edit_source_mode(ctx, rebuild=True)
+    assert ok, msg
+    sess_after = session.load_session(scene)
+    assert sess_after is not None and sess_after.editing_source is False
+    assert cutter.hide_select is False, "Cutter selectability must be restored"
+    assert cols["vault"].name in cols["root"].children
+
+    # 4. Apply -> Baked Main mesh MUST have the extruded top (max world Z ~ 4.0, NOT old 1.0!)
+    ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
+    assert ok and len(baked) >= 2, msg
+    main_obj = next((o for o in baked if o.name.endswith("_Cut")), None)
+    assert main_obj is not None
+    max_z = max((main_obj.matrix_world @ v.co).z for v in main_obj.data.vertices)
+    assert max_z > 3.5, f"Expected baked mesh to preserve extruded topology (max_z > 3.5), got {max_z:.3f}"
+    assert rust_bridge.compute_mesh_fingerprint(main_obj, include_pointer=False)
+
+
+def test_31_apply_directly_from_edit_source_and_manual_vault_edit() -> None:
+    """Apply directly from Edit Source auto-commits; manual Vault vertex-move updates both RUST & EXACT."""
+    for solver in ("RUST", "EXACT"):
+        _reset_scene()
+        ctx = bpy.context
+        scene = ctx.scene
+        scene.fdt_settings.boolean_solver = solver
+
+        wall = _make_box(f"DirectSrc_{solver}", location=(0, 0, 0), scale=(4, 2, 2))
+        ok, msg, _sess = apple_bite.enter_session(ctx, target_objects=[wall])
+        assert ok, msg
+        ok, msg, _cutter = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.2, name="Cut_B")
+        assert ok, msg
+
+        # Enter Edit Source, shift vertices (SAME vert & poly count!) -> Apply directly without Back to Cut
+        ok, msg = apple_bite.enter_edit_source_mode(ctx)
+        assert ok, msg
+        if ctx.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for v in wall.data.vertices:
+            if v.co.z > 0.0:
+                v.co.z += 2.5
+        wall.data.update()
+
+        ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
+        assert ok and len(baked) >= 2, f"[{solver}] Apply directly from Edit Source failed: {msg}"
+        main_obj = next((o for o in baked if o.name.endswith("_Cut")), None)
+        assert main_obj is not None
+        max_z = max((main_obj.matrix_world @ v.co).z for v in main_obj.data.vertices)
+        assert max_z > 3.0, f"[{solver}] Direct Apply lost same-count vertex edit (max_z={max_z:.3f})"
+
+        # Manual Vault edit (same vert/poly count) on Re-edit -> Apply must ALSO pick up new geometry!
+        sid = session.find_session_id_for_object(main_obj)
+        assert sid is not None
+        ok, msg, sess2 = apple_bite.resume_session(ctx, sid)
+        assert ok and sess2 is not None, msg
+        orig = sess2.get_target_objects()[0]
+        for v in orig.data.vertices:
+            if v.co.z > 0.0:
+                v.co.z += 2.0
+        orig.data.update()
+
+        ok, msg, baked2 = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
+        assert ok and len(baked2) >= 2, f"[{solver}] Apply after manual Vault edit failed: {msg}"
+        main2 = next((o for o in baked2 if o.name.endswith("_Cut")), None)
+        assert main2 is not None
+        max_z2 = max((main2.matrix_world @ v.co).z for v in main2.data.vertices)
+        assert max_z2 > 5.0, f"[{solver}] Manual Vault edit was ignored on Apply (max_z={max_z2:.3f})"
+
+
+def test_32_pause_zero_cutters_auto_sync_and_final_edit_guard() -> None:
+    """0-cutter Pause auto-syncs FDT_Res_* edits to Vault; editing FDT_Final_* triggers Poka-Yoke detection."""
+    _reset_scene()
+    ctx = bpy.context
+    scene = ctx.scene
+
+    # Part A: Pause with 0 cutters -> edit FDT_Res_* -> Resume -> auto-synced into Vault!
+    wall = _make_box("ZeroCut_Wall", location=(0, 0, 0), scale=(4, 2, 2))
+    ok, msg, sess = apple_bite.enter_session(ctx, target_objects=[wall])
+    assert ok and sess is not None, msg
+    sid = sess.session_id
+
+    ok, msg = apple_bite.exit_session(ctx)
+    assert ok, msg
+
+    res_col = bpy.data.collections.get(sess.results_col_name)
+    assert res_col is not None and len(res_col.objects) == 1
+    res_obj = list(res_col.objects)[0]
+    for v in res_obj.data.vertices:
+        if v.co.z > 0.0:
+            v.co.z += 3.0
+    res_obj.data.update()
+
+    stored = session.load_stored_session_by_id(sid)
+    assert stored is not None and apple_bite.can_auto_sync_res_edits(stored)
+    assert res_obj.name in apple_bite.detect_external_mesh_edits(stored)
+
+    ok, msg, resumed = apple_bite.resume_session(ctx, sid)
+    assert ok and resumed is not None, msg
+    orig = resumed.get_target_objects()[0]
+    orig_max_z = max((orig.matrix_world @ v.co).z for v in orig.data.vertices)
+    assert orig_max_z > 3.5, f"Expected 0-cutter FDT_Res_* edit synced to Vault, got max_z={orig_max_z:.3f}"
+
+    # Part B: Add cutter -> Apply -> edit FDT_Final_* -> detect_external_mesh_edits flags it!
+    ok, msg, _cutter = apple_bite.add_box_cutter(ctx, location=(1.5, 0, 0), size=1.4, name="Cut_Guard")
+    assert ok, msg
+    ok, msg, baked = apple_bite.apply_session(ctx, keep_result=True, keep_pieces=True)
+    assert ok and len(baked) >= 2, msg
+    main_final = next((o for o in baked if o.name.endswith("_Cut")), None)
+    assert main_final is not None
+
+    stored_after = session.load_stored_session_by_id(sid)
+    assert stored_after is not None
+    assert apple_bite.detect_external_mesh_edits(stored_after) == [], "Freshly baked mesh should not be flagged"
+
+    # Simulate user editing topology on baked Final piece
+    main_final.data.vertices[0].co.x -= 0.75
+    main_final.data.update()
+    edited_list = apple_bite.detect_external_mesh_edits(stored_after)
+    assert main_final.name in edited_list, f"Expected {main_final.name} flagged by Poka-Yoke guard, got {edited_list}"
+    assert not apple_bite.can_auto_sync_res_edits(stored_after)
+
+
 ALL_TESTS = [
     test_1_enter_exit_cancel_lifecycle,
     test_2_multi_object_cutting_and_cutter_naming,
@@ -1341,4 +1507,7 @@ ALL_TESTS = [
     test_27_freeze_family_keeps_final_and_clears_history,
     test_28_migrate_legacy_collections_to_new_structure,
     test_29_apply_dissolves_cut_triangulation_and_preserves_untouched_quads,
+    test_30_edit_source_mode_topology_and_apply,
+    test_31_apply_directly_from_edit_source_and_manual_vault_edit,
+    test_32_pause_zero_cutters_auto_sync_and_final_edit_guard,
 ]

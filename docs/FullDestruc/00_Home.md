@@ -21,6 +21,7 @@ created: 2026-11-19
 - [[โครงสร้างระบบทั้งหมด]] — แผนผังการแยก "สมองหลัก" ออกจาก "หน้าตา 3 แบบ"
 - [[ระบบ_Rust_Engine_และ_GPU_Preview]] — เอนจินตัด Rust v1.5.1 + วาด Multi-Layer PBR Shader 4 ชั้นบน GPU 60–144 FPS + Edit Mode สด
 - [[ระบบปิดหน้าตัด_และ_ปิดผิวทะลุอัตโนมัติ]] — ปิดรูหน้าตัด (ไม่ปิดหน้าต่าง/ห้อง) + ปิดผิวชั้นเดียวที่มองทะลุ (Backface Culling)
+- [[ระบบล้าง_Non-Manifold_และ_Outer-Shell_Cleaner]] — ล้าง Internal/Shared Faces จาก Non-Manifold & Mesh ซ้อนกัน + 27-Neighbor Merge Vertices + Non-Destructive Source Pre-Clean (Rust v2.2.1)
 - [[ระบบกล่องเก็บต้นฉบับลับ]] — วิธีเก็บชิ้นต้นฉบับไม่ให้โผล่มาบังและไม่พังตอน Apply
 - [[ระบบเชื่อมหน้าต่าง_PySide6]] — วิธีเปิดหน้าต่างแยกนอก Blender แบบลื่นไม่ค้าง
 - [[รายงานการ_Redesign_UI]] — **รายงานการ Redesign UI ใหม่ทั้งระบบ** (3D Viewport Dock + Minimal N-Panel + 38 ไอคอนสี + PySide6 + บันทึกแก้บั๊ก)

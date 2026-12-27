@@ -210,10 +210,15 @@ class FDT_PT_popover_output(bpy.types.Panel):
         row_keep.prop(settings, "apply_keep_pieces", text="Cut Pieces", toggle=True)
 
         layout.prop(settings, "apply_auto_fill_caps", text="Auto-Fill Cut Gaps", **icons.icon_kw("fill_cap", "FACESEL"))
+        layout.prop(settings, "apply_clean_debris_shell", text="Clean Debris Shell", icon="MOD_SOLIDIFY")
+        if bool(getattr(settings, "apply_clean_debris_shell", True)):
+            row_mrg = layout.row(align=True)
+            row_mrg.prop(settings, "apply_debris_merge_distance", text="Merge Dist")
 
         layout.separator()
         tools_row = layout.row(align=True)
         tools_row.operator("fdt.applebite_fill_cut_caps", text="Fill Cap", **icons.icon_kw("fill_cap", "FACESEL"))
+        tools_row.operator("fdt.applebite_clean_debris_shell", text="Clean Debris", icon="MOD_SOLIDIFY")
 
 
 # ---------------------------------------------------------------------------
@@ -602,6 +607,16 @@ class FDT_PT_main_panel(bpy.types.Panel):
                     text=fill_lbl,
                     **icons.icon_kw("fill_cap", "FACESEL"),
                 )
+                if context.mode == "OBJECT":
+                    clean_row = layout.row(align=True)
+                    clean_row.operator(
+                        "fdt.applebite_clean_debris_shell",
+                        text="Clean Debris",
+                        icon="MOD_SOLIDIFY",
+                    )
+                    sub_md = clean_row.row(align=True)
+                    sub_md.scale_x = 0.72
+                    sub_md.prop(settings, "apply_debris_merge_distance", text="")
 
     def _draw_step2_and_step3_active(
         self,
@@ -615,6 +630,37 @@ class FDT_PT_main_panel(bpy.types.Panel):
         valid_active = session.get_valid_cutters(include_muted=False)
         total_c = len(valid_all)
         active_c = len(valid_active)
+
+        # Focused Non-destructive Edit Source Mode UI
+        if getattr(session, "editing_source", False):
+            src_box = layout.box()
+            src_box.label(text="Editing Source Mesh", icon="EDITMODE_HLT")
+            src_box.label(text="Edit original topology, then return to Cut Mode.", icon="INFO")
+
+            row_back = layout.row()
+            row_back.scale_y = 1.6
+            row_back.operator(
+                "fdt.applebite_toggle_edit_source",
+                text="Back to Cut (Update Cuts)",
+                depress=True,
+                icon="LOOP_BACK",
+            )
+
+            has_output = bool(settings.apply_keep_result or settings.apply_keep_pieces)
+            if has_output and active_c > 0:
+                row_apply = layout.row()
+                row_apply.scale_y = 1.35
+                cut_word = "Cut" if active_c == 1 else "Cuts"
+                row_apply.operator(
+                    "fdt.applebite_apply",
+                    text=f"APPLY · {active_c} {cut_word}",
+                    **icons.icon_kw("apply_green", "CHECKMARK"),
+                )
+
+            row_end = layout.row(align=True)
+            row_end.operator("fdt.applebite_exit", text="Pause", **icons.icon_kw("pause_slate", "PAUSE"))
+            row_end.operator("fdt.applebite_cancel", text="Cancel", **icons.icon_kw("cancel_red", "LOOP_BACK"))
+            return
 
         # 1. Clean 1-Row Name & Painting Color Strip: [Color Picker] [Selected Cutter Name] [Palette Popover]
         active_cutter = apple_bite.get_active_session_cutter(context, session)
@@ -654,6 +700,8 @@ class FDT_PT_main_panel(bpy.types.Panel):
         if total_c == 0:
             layout.separator(factor=0.6)
             layout.label(text="Add a box or draw a cut in 3D View", icon="INFO")
+            row_src = layout.row(align=True)
+            row_src.operator("fdt.applebite_toggle_edit_source", text="Edit Source Mesh", icon="EDITMODE_HLT")
             row_end = layout.row(align=True)
             row_end.operator("fdt.applebite_exit", text="Pause", **icons.icon_kw("pause_slate", "PAUSE"))
             row_end.operator("fdt.applebite_cancel", text="Cancel", **icons.icon_kw("cancel_red", "LOOP_BACK"))
@@ -798,7 +846,9 @@ class FDT_PT_main_panel(bpy.types.Panel):
             **icons.icon_kw("apply_green", "CHECKMARK"),
         )
 
-        # 7. Subtle Footer: Pause | Cancel
+        # 7. Subtle Footer: Edit Source | Pause | Cancel
+        row_src = layout.row(align=True)
+        row_src.operator("fdt.applebite_toggle_edit_source", text="Edit Source Mesh", icon="EDITMODE_HLT")
         row_end = layout.row(align=True)
         row_end.operator("fdt.applebite_exit", text="Pause", **icons.icon_kw("pause_slate", "PAUSE"))
         row_end.operator("fdt.applebite_cancel", text="Cancel", **icons.icon_kw("cancel_red", "LOOP_BACK"))

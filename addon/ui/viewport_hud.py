@@ -122,7 +122,10 @@ def compute_dock_layout(
             ("add_box", "+Box" if compact else "+ Add Box", "plus_box", "fdt.applebite_add_box", COL_AMBER, "hero_amber", True, True, 4.0)
         )
         raw_items.append(("draw", "Draw", "pen", "fdt.applebite_draw_cutter", COL_ROSE, "normal", False, True, 2.0))
-        raw_items.append(("cancel_zero", "", "cross", "fdt.applebite_cancel", COL_RED, "subtle", True, True, 0.0))
+        raw_items.append(
+            ("edit_source", "Src" if compact else "Source", "mesh_edit", "fdt.applebite_toggle_edit_source", COL_CYAN, "subtle", True, True, 0.0)
+        )
+        raw_items.append(("cancel_zero", "", "cross", "fdt.applebite_cancel", COL_RED, "subtle", False, True, 0.0))
 
     elif mode == "APPLE_PHASE_B":
         raw_items.append(("cutter_style", c_lbl, "zone_dot", "fdt.cutter_name_color_popup", cutter_color, "zone", False, True, 2.0))
@@ -131,6 +134,9 @@ def compute_dock_layout(
         v_short = VIEW_SHORT.get(view_mode, "All")
         v_lbl = v_short if compact else f"View: {v_short}"
         raw_items.append(("view", v_lbl, "eye", "fdt.view_mode_wheel_menu", COL_CYAN, "normal", False, True, 0.0))
+        raw_items.append(
+            ("edit_source", "Src" if compact else "Source", "mesh_edit", "fdt.applebite_toggle_edit_source", COL_CYAN, "subtle", False, True, 0.0)
+        )
 
         if not has_cut_material:
             raw_items.append(
@@ -154,6 +160,19 @@ def compute_dock_layout(
 
         # Safe Pause only on Phase B dock (Cancel & Restore stays in N-Panel / Qt with confirm guard)
         raw_items.append(("pause", "", "pause", "fdt.applebite_exit", COL_SLATE, "subtle", True, True, 0.0))
+
+    elif mode == "APPLE_EDIT_SOURCE":
+        raw_items.append(
+            ("source_status", "Source" if compact else "Editing Source", "mesh_edit", "", COL_CYAN, "status", False, False, 2.0)
+        )
+        raw_items.append(
+            ("edit_source", "Back" if compact else "Back to Cut", "refresh", "fdt.applebite_toggle_edit_source", COL_AMBER, "hero_amber", True, True, 4.0)
+        )
+        if active_cutters > 0 and has_output_enabled:
+            apply_lbl = f"{active_cutters}" if compact else f"APPLY · {active_cutters}"
+            raw_items.append(
+                ("apply", apply_lbl, "check", "fdt.applebite_apply", COL_EMERALD, "hero_green", False, True, 6.0)
+            )
 
     elif mode == "REBAR_LIVE":
         est_txt = f"~{rebar_estimate}" if rebar_estimate > 0 else "Live"
@@ -372,6 +391,15 @@ def _build_dock_icon_cmds(
             (cx - s * 0.75, cy), (cx + s * 0.80, cy - s * 0.12),
             (cx - s * 0.75, cy - s * 0.42), (cx + s * 0.65, cy - s * 0.62),
         ]
+    elif icon_name == "mesh_edit":
+        lines = [
+            (cx - s * 0.72, cy - s * 0.72), (cx + s * 0.72, cy - s * 0.72),
+            (cx + s * 0.72, cy - s * 0.72), (cx + s * 0.72, cy + s * 0.72),
+            (cx + s * 0.72, cy + s * 0.72), (cx - s * 0.72, cy + s * 0.72),
+            (cx - s * 0.72, cy + s * 0.72), (cx - s * 0.72, cy - s * 0.72),
+            (cx - s * 0.72, cy), (cx + s * 0.72, cy),
+            (cx, cy - s * 0.72), (cx, cy + s * 0.72),
+        ]
     elif icon_name == "trash":
         lines = [
             (cx - s * 0.72, cy + s * 0.55), (cx + s * 0.72, cy + s * 0.55),
@@ -520,7 +548,10 @@ def _resolve_dock_mode(context) -> tuple[str | None, dict]:
         c_rgba = apple_bite.get_active_brush_color(scene)
     c_col = (float(c_rgba[0]), float(c_rgba[1]), float(c_rgba[2]), 1.0)
 
-    mode = "APPLE_PHASE_A" if total_c == 0 else "APPLE_PHASE_B"
+    if getattr(session, "editing_source", False):
+        mode = "APPLE_EDIT_SOURCE"
+    else:
+        mode = "APPLE_PHASE_A" if total_c == 0 else "APPLE_PHASE_B"
     return mode, {
         "cutter_label": c_lbl,
         "cutter_color": c_col,
@@ -754,6 +785,8 @@ _DOCK_SLOTS: tuple[tuple[str, str], ...] = (
     ("add_box", "fdt.applebite_add_box"),
     ("draw", "fdt.applebite_draw_cutter"),
     ("view", "fdt.view_mode_wheel_menu"),
+    ("source_status", ""),
+    ("edit_source", "fdt.applebite_toggle_edit_source"),
     ("mat_alert", "fdt.pick_surface_material"),
     ("apply", "fdt.applebite_apply"),
     ("pause", "fdt.applebite_exit"),

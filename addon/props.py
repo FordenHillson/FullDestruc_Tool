@@ -580,6 +580,21 @@ class FDT_SceneSettings(bpy.types.PropertyGroup):
         description="Automatically seal remaining unfilled solid cavities strictly on cut planes during Apply (never closes windows or hollow rooms)",
         default=True,
     )
+    apply_clean_debris_shell: BoolProperty(
+        name="Clean Debris Shell",
+        description="Remove hidden internal faces (non-manifold / overlapping sub-meshes) and merge close vertices on cut Debris Pieces during Apply",
+        default=True,
+    )
+    apply_debris_merge_distance: FloatProperty(
+        name="Merge Distance",
+        description="Merge vertices closer than this distance on cut Debris Pieces during Apply (meters)",
+        default=0.001,
+        min=0.0,
+        max=0.05,
+        step=0.01,
+        precision=4,
+        unit="LENGTH",
+    )
 
     # UI Section toggles
     ui_show_full_dst: BoolProperty(name="Full dst", default=True)

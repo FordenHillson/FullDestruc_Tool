@@ -379,8 +379,9 @@ def _draw_zone_wireframes():
     selected_cutters = _get_selected_cutter_names(context)
     has_sel = bool(selected_cutters)
 
-    # 1. Projected Zone Grid on overlapped mesh surfaces (respects Layer order + focus highlight)
-    _draw_zone_grid_overlay(context, session, selected_cutters)
+    # 1. Projected Zone Grid on overlapped mesh surfaces (skipped while editing source mesh)
+    if not getattr(session, "editing_source", False):
+        _draw_zone_grid_overlay(context, session, selected_cutters)
 
     # 2. Focus-aware zone-colored cutter wireframes (depth-tested in Object Mode, in-front in Edit Mode/X-Ray)
     space = getattr(context, "space_data", None)
@@ -507,6 +508,36 @@ class FDT_OT_applebite_smart_start(bpy.types.Operator):
     bl_description = "Start a new Apple Bite cut on selected meshes (including cutting already-applied pieces further)"
     bl_options = {"REGISTER", "UNDO"}
 
+    _edited_names: list[str] = []
+    _reedit_sid: str = ""
+
+    def invoke(self, context, event):
+        self._edited_names = []
+        self._reedit_sid = ""
+        info = apple_bite.detect_step1_action(context)
+        if info["mode"] == "REEDIT" and info["session_id"]:
+            sess = apple_bite.load_stored_session_by_id(info["session_id"])
+            if sess is not None and not apple_bite.can_auto_sync_res_edits(sess):
+                edited = apple_bite.detect_external_mesh_edits(sess)
+                if edited:
+                    self._edited_names = edited
+                    self._reedit_sid = info["session_id"]
+                    return context.window_manager.invoke_props_dialog(self, width=400)
+        return self.execute(context)
+
+    def draw(self, context):
+        layout = self.layout
+        warn = layout.box()
+        warn.alert = True
+        warn.label(text="Edited Cut Mesh Detected", icon="ERROR")
+        warn.label(text=f"Resuming '{self._reedit_sid}' will re-cut from the original Vault mesh:")
+        for ename in self._edited_names[:5]:
+            warn.label(text=f"  • {ename}", icon="MESH_DATA")
+        if len(self._edited_names) > 5:
+            warn.label(text=f"  ... +{len(self._edited_names) - 5} more")
+        layout.label(text="Edits made on cut pieces will be discarded on Apply.", icon="INFO")
+        layout.label(text="Tip: Cancel to use 'Cut Further', or use 'Edit Source' inside Cut Mode.")
+
     def execute(self, context):
         info = apple_bite.detect_step1_action(context)
         if info["mode"] in ("START", "BOTH"):
@@ -539,8 +570,11 @@ class FDT_OT_applebite_reedit(bpy.types.Operator):
     rollback_descendants: BoolProperty(name="Rollback Child Cuts", default=False, options={"SKIP_SAVE"})
 
     _descendant_ids: list[str] = []
+    _edited_names: list[str] = []
 
     def invoke(self, context, event):
+        self._descendant_ids = []
+        self._edited_names = []
         if not self.session_id:
             info = apple_bite.detect_step1_action(context)
             self.session_id = info.get("session_id") or ""
@@ -551,20 +585,36 @@ class FDT_OT_applebite_reedit(bpy.types.Operator):
         if desc:
             self._descendant_ids = desc
             self.rollback_descendants = True
-            return context.window_manager.invoke_props_dialog(self, width=380)
+        sess = apple_bite.load_stored_session_by_id(self.session_id)
+        if sess is not None and not apple_bite.can_auto_sync_res_edits(sess):
+            self._edited_names = apple_bite.detect_external_mesh_edits(sess)
+        if self._descendant_ids or self._edited_names:
+            return context.window_manager.invoke_props_dialog(self, width=400)
         return self.execute(context)
 
     def draw(self, context):
         layout = self.layout
-        warn = layout.box()
-        warn.alert = True
-        warn.label(text="Re-editing Earlier Pass", icon="ERROR")
-        warn.label(text=f"Pass '{self.session_id}' has {len(self._descendant_ids)} child Cut Further pass(es):")
-        for dsid in self._descendant_ids[:5]:
-            warn.label(text=f"  • {dsid}", icon="TRASH")
-        if len(self._descendant_ids) > 5:
-            warn.label(text=f"  ... +{len(self._descendant_ids) - 5} more")
-        layout.label(text="Confirm to undo child pass(es) first and open this pass for editing.", icon="INFO")
+        if self._descendant_ids:
+            warn = layout.box()
+            warn.alert = True
+            warn.label(text="Re-editing Earlier Pass", icon="ERROR")
+            warn.label(text=f"Pass '{self.session_id}' has {len(self._descendant_ids)} child Cut Further pass(es):")
+            for dsid in self._descendant_ids[:5]:
+                warn.label(text=f"  • {dsid}", icon="TRASH")
+            if len(self._descendant_ids) > 5:
+                warn.label(text=f"  ... +{len(self._descendant_ids) - 5} more")
+            layout.label(text="Confirm to undo child pass(es) first and open this pass for editing.", icon="INFO")
+        if self._edited_names:
+            warn2 = layout.box()
+            warn2.alert = True
+            warn2.label(text="Edited Cut Mesh Detected", icon="ERROR")
+            warn2.label(text="The following cut mesh(es) were edited after Pause/Apply:")
+            for ename in self._edited_names[:5]:
+                warn2.label(text=f"  • {ename}", icon="MESH_DATA")
+            if len(self._edited_names) > 5:
+                warn2.label(text=f"  ... +{len(self._edited_names) - 5} more")
+            layout.label(text="Re-edit uses the original Vault mesh (edits on cut pieces will be discarded).", icon="INFO")
+            layout.label(text="Tip: Cancel to use 'Cut Further', or use 'Edit Source' inside Cut Mode.")
 
     def execute(self, context):
         sid = self.session_id
@@ -1450,6 +1500,34 @@ class FDT_OT_applebite_fill_cut_caps(bpy.types.Operator):
         return {"FINISHED"} if ok else {"CANCELLED"}
 
 
+class FDT_OT_applebite_clean_debris_shell(bpy.types.Operator):
+    bl_idname = "fdt.applebite_clean_debris_shell"
+    bl_label = "Clean Debris Shell"
+    bl_description = (
+        "Remove hidden internal faces (from non-manifold/overlapping sub-meshes) and merge "
+        "close vertices on selected debris meshes while preserving UVs, materials, and normals"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        from ..core import debris_clean
+
+        settings = getattr(context.scene, "fdt_settings", None)
+        merge_dist = (
+            max(0.0, float(getattr(settings, "apply_debris_merge_distance", 0.001)))
+            if settings is not None
+            else 0.001
+        )
+        ok, msg, _report = debris_clean.clean_selected_debris_objects(
+            context,
+            remove_internal_faces=True,
+            merge_distance=merge_dist,
+        )
+        _set_status(context, msg)
+        self.report({"INFO"} if ok else {"WARNING"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
 _VIEW_MODE_LABELS = {
     "ALL": "All — main building + cut pieces + cutters",
     "PIECES": "Piece Only — only the cut pieces of the selected cutter(s)",
@@ -1488,6 +1566,37 @@ class FDT_OT_applebite_set_view_mode(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class FDT_OT_applebite_toggle_edit_source(bpy.types.Operator):
+    bl_idname = "fdt.applebite_toggle_edit_source"
+    bl_label = "Edit Source / Back to Cut"
+    bl_description = "Temporarily open the uncut original source mesh to edit topology non-destructively, then return to Cut Mode"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        if not has_active_session(getattr(context, "scene", None)):
+            cls.poll_message_set("Start an Apple Bite session first")
+            return False
+        return True
+
+    def execute(self, context):
+        session = load_session(context.scene)
+        if session is None:
+            self.report({"WARNING"}, "No open Apple Bite cut job")
+            return {"CANCELLED"}
+        if session.editing_source:
+            ok, msg = apple_bite.exit_edit_source_mode(context, rebuild=True)
+        else:
+            _remove_hud_handler()
+            ok, msg = apple_bite.enter_edit_source_mode(context)
+        if ok:
+            _ensure_wire_overlay()
+            invalidate_zone_grid_cache(tag_redraw=True)
+        _set_status(context, msg)
+        self.report({"INFO"} if ok else {"WARNING"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
 _addon_keymaps: list[tuple[bpy.types.KeyMap, bpy.types.KeyMapItem]] = []
 
 CLASSES = (
@@ -1500,6 +1609,7 @@ CLASSES = (
     FDT_OT_applebite_focus_family,
     FDT_OT_applebite_enter,
     FDT_OT_applebite_exit,
+    FDT_OT_applebite_toggle_edit_source,
     FDT_OT_applebite_cancel,
     FDT_OT_applebite_reset_original,
     FDT_OT_applebite_add_box,
@@ -1520,6 +1630,7 @@ CLASSES = (
     FDT_OT_applebite_apply,
     FDT_OT_applebite_assign_cut_material,
     FDT_OT_applebite_fill_cut_caps,
+    FDT_OT_applebite_clean_debris_shell,
     FDT_OT_applebite_set_view_mode,
     FDT_OT_applebite_interactive,
 )

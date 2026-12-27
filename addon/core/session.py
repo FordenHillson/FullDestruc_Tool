@@ -124,6 +124,8 @@ class AppleBiteSession:
     parent_session_id: str = ""
     pass_index: int = 1
     is_legacy: bool = False
+    editing_source: bool = False
+    edit_source_cutter_select: dict[str, bool] = field(default_factory=dict)
 
     @property
     def effective_root_id(self) -> str:
@@ -155,6 +157,10 @@ class AppleBiteSession:
             "parent_session_id": self.parent_session_id or "",
             "pass_index": int(self.pass_index or 1),
             "is_legacy": bool(self.is_legacy),
+            "editing_source": bool(self.editing_source),
+            "edit_source_cutter_select": {
+                str(k): bool(v) for k, v in (self.edit_source_cutter_select or {}).items()
+            },
         }
 
     @classmethod
@@ -189,6 +195,8 @@ class AppleBiteSession:
         parent_sid = str(data.get("parent_session_id") or "")
         pass_idx = max(1, int(data.get("pass_index") or 1))
         is_legacy = bool(data.get("is_legacy", root_col_name.startswith(LEGACY_BITE_PREFIX)))
+        raw_sel = data.get("edit_source_cutter_select")
+        sel_map = {str(k): bool(v) for k, v in raw_sel.items()} if isinstance(raw_sel, dict) else {}
         return cls(
             session_id=sid,
             root_col_name=root_col_name,
@@ -204,6 +212,8 @@ class AppleBiteSession:
             parent_session_id=parent_sid,
             pass_index=pass_idx,
             is_legacy=is_legacy,
+            editing_source=bool(data.get("editing_source", False)),
+            edit_source_cutter_select=sel_map,
         )
 
     def get_collections(self) -> dict[str, bpy.types.Collection | None]:

@@ -922,6 +922,25 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.chk_auto_fill.setChecked(True)
         self.chk_auto_fill.toggled.connect(self._on_auto_fill_toggled)
         od_l.addWidget(self.chk_auto_fill)
+
+        clean_row = QtWidgets.QHBoxLayout()
+        clean_row.setSpacing(6)
+        self.chk_clean_debris = QtWidgets.QCheckBox("Clean Debris Shell")
+        self.chk_clean_debris.setChecked(True)
+        self.chk_clean_debris.toggled.connect(self._on_clean_debris_toggled)
+        self.spn_debris_merge_dist = QtWidgets.QDoubleSpinBox()
+        self.spn_debris_merge_dist.setRange(0.0, 0.05)
+        self.spn_debris_merge_dist.setDecimals(4)
+        self.spn_debris_merge_dist.setSingleStep(0.0005)
+        self.spn_debris_merge_dist.setSuffix(" m")
+        self.spn_debris_merge_dist.setValue(0.001)
+        self.spn_debris_merge_dist.setFixedWidth(92)
+        self.spn_debris_merge_dist.setToolTip("Merge vertices closer than this distance on cut Debris Pieces")
+        self.spn_debris_merge_dist.valueChanged.connect(self._on_debris_merge_dist_changed)
+        clean_row.addWidget(self.chk_clean_debris, 1)
+        clean_row.addWidget(self.spn_debris_merge_dist)
+        od_l.addLayout(clean_row)
+
         self.output_drawer.setVisible(False)
         pb_l.addWidget(self.output_drawer)
 
@@ -956,8 +975,13 @@ class FullDestrucWindow(QtWidgets.QWidget):
         self.btn_fill_cut_caps.setIcon(_qicon("fill_cap"))
         self.btn_fill_cut_caps.clicked.connect(lambda: self._run_op(bpy.ops.fdt.applebite_fill_cut_caps))
         self.btn_fill_cut_caps.setVisible(False)
+        self.btn_clean_debris = QtWidgets.QPushButton("Clean Debris")
+        self.btn_clean_debris.setToolTip("Remove hidden internal faces & merge close vertices on selected debris")
+        self.btn_clean_debris.clicked.connect(lambda: self._run_op(bpy.ops.fdt.applebite_clean_debris_shell))
+        self.btn_clean_debris.setVisible(False)
         post_row.addWidget(self.btn_assign_cut_mat)
         post_row.addWidget(self.btn_fill_cut_caps)
+        post_row.addWidget(self.btn_clean_debris)
         cm_l.addLayout(post_row)
         self.cut_mat_box.setVisible(False)
         root.addWidget(self.cut_mat_box)
@@ -1314,6 +1338,21 @@ class FullDestrucWindow(QtWidgets.QWidget):
             settings = getattr(bpy.context.scene, "fdt_settings", None)
             if settings is not None and bool(getattr(settings, "apply_auto_fill_caps", True)) != bool(checked):
                 settings.apply_auto_fill_caps = bool(checked)
+        _tag_all_view3d_redraw()
+
+    def _on_clean_debris_toggled(self, checked: bool) -> None:
+        with blender_view3d_override():
+            settings = getattr(bpy.context.scene, "fdt_settings", None)
+            if settings is not None and bool(getattr(settings, "apply_clean_debris_shell", True)) != bool(checked):
+                settings.apply_clean_debris_shell = bool(checked)
+        self.spn_debris_merge_dist.setEnabled(bool(checked))
+        _tag_all_view3d_redraw()
+
+    def _on_debris_merge_dist_changed(self, value: float) -> None:
+        with blender_view3d_override():
+            settings = getattr(bpy.context.scene, "fdt_settings", None)
+            if settings is not None and abs(float(getattr(settings, "apply_debris_merge_distance", 0.001)) - float(value)) > 1e-6:
+                settings.apply_debris_merge_distance = max(0.0, float(value))
         _tag_all_view3d_redraw()
 
     def _on_zone_grid_toggled(self, checked: bool) -> None:
@@ -1938,6 +1977,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
                 self.cut_mat_box.setVisible(show_cut_tools)
                 self.btn_assign_cut_mat.setVisible(show_reset)
                 self.btn_fill_cut_caps.setVisible(has_mesh)
+                self.btn_clean_debris.setVisible(has_mesh and context.mode == "OBJECT")
                 if has_mesh:
                     self.btn_fill_cut_caps.setText("Fill Selected" if context.mode == "EDIT_MESH" else "Fill Cut Cap")
                 if show_cut_tools:
@@ -1963,6 +2003,7 @@ class FullDestrucWindow(QtWidgets.QWidget):
             self.cut_mat_box.setVisible(has_cutters)
             self.btn_assign_cut_mat.setVisible(False)
             self.btn_fill_cut_caps.setVisible(False)
+            self.btn_clean_debris.setVisible(False)
             self.sticky_footer.setVisible(True)
             self.footer_sec_row.setVisible(True)
 
@@ -2081,12 +2122,21 @@ class FullDestrucWindow(QtWidgets.QWidget):
                     (self.chk_keep_main, bool(getattr(settings, "apply_keep_result", True))),
                     (self.chk_keep_pieces, bool(getattr(settings, "apply_keep_pieces", True))),
                     (self.chk_auto_fill, bool(getattr(settings, "apply_auto_fill_caps", True))),
+                    (self.chk_clean_debris, bool(getattr(settings, "apply_clean_debris_shell", True))),
                     (self.chk_zone_grid, bool(getattr(settings, "show_zone_grid", True))),
                 ):
                     if chk.isChecked() != val:
                         chk.blockSignals(True)
                         chk.setChecked(val)
                         chk.blockSignals(False)
+
+                clean_on = bool(getattr(settings, "apply_clean_debris_shell", True))
+                self.spn_debris_merge_dist.setEnabled(clean_on)
+                mdist = float(getattr(settings, "apply_debris_merge_distance", 0.001))
+                if not self.spn_debris_merge_dist.hasFocus() and abs(self.spn_debris_merge_dist.value() - mdist) > 1e-6:
+                    self.spn_debris_merge_dist.blockSignals(True)
+                    self.spn_debris_merge_dist.setValue(mdist)
+                    self.spn_debris_merge_dist.blockSignals(False)
 
                 cur_vm = str(getattr(settings, "preview_display_mode", "ALL") or "ALL")
                 for mid, btn in self._view_mode_buttons.items():

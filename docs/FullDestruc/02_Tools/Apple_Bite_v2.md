@@ -11,7 +11,7 @@ updated: 2026-11-24
 
 # Apple Bite v2.5 (ระบบตัดตึกและแบ่งโซน)
 
-กลับไปที่ [[00_Home]] | [[ระบบ_Rust_Engine_และ_GPU_Preview]] | [[ระบบปิดหน้าตัด_และ_ปิดผิวทะลุอัตโนมัติ]] | [[ระบบกล่องเก็บต้นฉบับลับ]]
+กลับไปที่ [[00_Home]] | [[ระบบ_Rust_Engine_และ_GPU_Preview]] | [[ระบบปิดหน้าตัด_และ_ปิดผิวทะลุอัตโนมัติ]] | [[ระบบล้าง_Non-Manifold_และ_Outer-Shell_Cleaner]] | [[ระบบกล่องเก็บต้นฉบับลับ]]
 
 ## จังหวะการใช้งานแบบพาเดินทีละขั้น (3 ขั้นตอน)
 
@@ -58,6 +58,11 @@ updated: 2026-11-24
   - จุดกลางหน้า (`*`), เส้นขอบ และสีส้มของหน้าที่เลือกจะลอยเด่นด้านหน้าตึกเฉพาะตอนอยู่ใน Edit Mode พอออกกลับ Object Mode เส้นกล่องจะถูกบังตามความลึกจริงไม่รกตา
 - **Zone Grid Overlay & Focus Highlight**:
   - เปิด/ปิด `Zone Grid` หรือปรับขนาดตารางได้ทันทีแบบ 0 ms โดยไม่คำนวณ Rust ใหม่
+- **แก้ Topology ต้นฉบับระหว่างตัดแบบ Non-destructive (`Edit Source Mesh`)**:
+  - กดปุ่ม **Edit Source Mesh** (บน N-Panel) หรือ **Source** (บน Viewport Dock HUD ด้านล่างจอ 3D) เพื่อเปิด mesh ต้นฉบับจริง (ที่ยังไม่โดนเจาะรู) จาก `FDT_Vault_*` ออกมาแก้ topology ได้ทันที (เข้า Edit Mode อัตโนมัติหากมี 1 ชิ้น)
+  - ระหว่างแก้ต้นฉบับ กล่อง Cutters จะยังแสดงเป็น Wireframe อ้างอิงแบบล็อกไม่ให้เผลอคลิกโดน เพื่อให้เห็นแนวตัดขณะจัด edge flow
+  - เมื่อแก้เสร็จ กด **Back to Cut** เพื่อเก็บ Vault กลับและคำนวณรอยตัดทับ topology ใหม่ทันที หรือกด **APPLY** จากโหมด Edit Source ได้เลยในคลิกเดียว
+  - **Poka-Yoke Safety Guard**: หากกด `Pause` ออกไปแก้ `FDT_Res_*` ตอนยังไม่มี cutter (`0 cutters`) ระบบจะ sync กลับเข้า Vault อัตโนมัติเมื่อ Resume แต่หากไปแก้ชิ้นที่ตัดแล้ว (`FDT_Final_*` หรือ `FDT_Res_*` ที่มี cutter) ระบบจะเด้ง Dialog เตือนก่อนทับด้วย Vault เดิมเพื่อป้องกันงานหายเงียบๆ
 
 ### ขั้นที่ 3: ปรับรอยตัด & จบงาน (Apply)
 - ซ่อนไว้จนกว่าจะวางตัวตัดอย่างน้อย 1 อัน เพื่อไม่ให้หน้าต่างรก
@@ -67,6 +72,9 @@ updated: 2026-11-24
 - **ปุ่มกดปิดเองหลัง Apply (`Fill Cut Cap`)**:
   - ใน Object Mode: กด `Fill Cut Cap (Auto)` เพื่อสแกนปิดรูหน้าตัดที่เปิดอยู่
   - ใน Edit Mode: เลือกขอบรูแล้วกด `Fill Selected Cut Cap`
+- **ระบบล้าง Non-Manifold / Internal Faces & Merge Vertices (เปิดไว้เป็นค่าเริ่มต้น)**:
+  - `Clean Debris Shell` + `Merge Dist` (ค่าเริ่มต้น `0.001 m = 1 mm`): ทำ Non-Destructive Source Pre-Clean บน working copy ใน Rust background thread (ไม่แตะต้นฉบับใน Vault, ไม่ลด Live Preview FPS) ลบหน้าซ่อนภายในจาก mesh ซ้อน/เสียบกัน และเชื่อม vertex ที่ทับกันด้วยตาเปล่า พร้อมลบเส้นสามเหลี่ยมส่วนเกินและ Degenerate Sliver Face ตอน Apply
+  - ปุ่ม 1-Click **`Clean Debris`** (ใต้แถว `Apply Mat | Fill Cap` ใน N-Panel และหน้าต่าง PySide6) สำหรับกดซ่อมย้อนหลังกับชิ้นที่ Apply ไปแล้วใน Object Mode (รายละเอียด: [[ระบบล้าง_Non-Manifold_และ_Outer-Shell_Cleaner]])
 - แสดง **สรุปจำนวนชิ้นที่จะได้** ก่อนกด Apply (กด Apply จากใน Edit Mode ของกล่องตัดได้ทันที)
 - งานเก็บละเอียดหลัง Apply: กู้คืน **Custom Split Normals** เดิมทุกจุด, สร้าง **`sharp_edge`** และ **`freestyle_edge`** ตามมาตรฐาน Blender 5.2
 - หากย้อนกลับมา **Re-edit** หลัง Apply ไปแล้ว: ระบบจะซ่อน `FDT_Final_*` ชั่วคราว พอกด Apply รอบใหม่จะเขียนทับสะอาด (หรือถ้ากด **Cancel & Restore** ก็จะล้าง `FDT_Final_*` และคืนต้นฉบับให้สะอาดเช่นกัน)

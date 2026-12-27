@@ -22,6 +22,7 @@ pub mod islands;
 pub mod mesh;
 pub mod predicates;
 pub mod retriangulate;
+pub mod shell_clean;
 
 use crate::gpu_pack::GpuPackedMesh;
 use crate::islands::{DeltaGpuSnapshot, IslandTargetState};
@@ -169,8 +170,15 @@ struct CompletedLegacyFrame {
     pieces_gpu: Vec<GpuPackedMesh>,
 }
 
+struct PendingTargetUpload {
+    base_mesh: HybridMesh,
+    world_mat: DMat4,
+    pre_clean: bool,
+    merge_distance: f64,
+}
+
 struct WorkerShared {
-    pending_targets: HashMap<(u64, u32), (HybridMesh, DMat4)>,
+    pending_targets: HashMap<(u64, u32), PendingTargetUpload>,
     pending: HashMap<(u64, u32), PendingJob>,
     in_flight: HashSet<(u64, u32)>,
     completed_delta: HashMap<(u64, u32), PendingDeltaMailbox>,
@@ -220,10 +228,7 @@ fn wait_for_target_idle(handle: u64, target_id: u32) {
 }
 
 enum WorkerTask {
-    SetTarget {
-        base_mesh: HybridMesh,
-        world_mat: DMat4,
-    },
+    SetTarget(PendingTargetUpload),
     Job(PendingJob),
 }
 
@@ -236,9 +241,9 @@ fn worker_thread_loop() {
                 st = worker.work_cvar.wait(st).unwrap_or_else(|e| e.into_inner());
             }
             if let Some(&first_key) = st.pending_targets.keys().next() {
-                let (base_mesh, world_mat) = st.pending_targets.remove(&first_key).unwrap();
+                let upload = st.pending_targets.remove(&first_key).unwrap();
                 st.in_flight.insert(first_key);
-                (first_key, WorkerTask::SetTarget { base_mesh, world_mat })
+                (first_key, WorkerTask::SetTarget(upload))
             } else {
                 let first_key = *st.pending.keys().next().unwrap();
                 let job = st.pending.remove(&first_key).unwrap();
@@ -251,12 +256,14 @@ fn worker_thread_loop() {
         let t0 = Instant::now();
 
         match task {
-            WorkerTask::SetTarget {
-                base_mesh,
-                world_mat,
-            } => {
+            WorkerTask::SetTarget(upload) => {
                 let built = catch_unwind(|| {
-                    let mut tc = IslandTargetState::new(base_mesh, world_mat);
+                    let final_mesh = maybe_preclean_target(
+                        upload.base_mesh,
+                        upload.pre_clean,
+                        upload.merge_distance,
+                    );
+                    let mut tc = IslandTargetState::new(final_mesh, upload.world_mat);
                     tc.prewarm_base_gpu();
                     Arc::new(Mutex::new(tc))
                 });
@@ -864,7 +871,7 @@ fn pack_delta_output(
 
 #[no_mangle]
 pub extern "C" fn fdt_engine_version() -> u32 {
-    210 // v2.1.0 (Chunk-Level Interior Ownership + Zero-BVH-Rebuild + Async Target Upload)
+    221 // v2.2.1 (+ Non-Destructive Source Pre-Clean on Target Upload + Debris Shell Cleaner)
 }
 
 #[no_mangle]
@@ -902,18 +909,48 @@ pub extern "C" fn fdt_session_destroy(handle: u64) -> i32 {
     .unwrap_or(-1)
 }
 
+const PRECLEAN_MAX_POLYS: usize = 50_000;
+
+fn maybe_preclean_target(
+    base_mesh: HybridMesh,
+    pre_clean: bool,
+    merge_distance: f64,
+) -> HybridMesh {
+    if !pre_clean || base_mesh.is_empty() || base_mesh.num_polys() > PRECLEAN_MAX_POLYS {
+        return base_mesh;
+    }
+    let cleaned = crate::shell_clean::clean_debris_shell(&base_mesh, true, merge_distance.max(0.0));
+    if cleaned.is_empty() {
+        base_mesh
+    } else {
+        cleaned
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn fdt_session_set_target(
     handle: u64,
     target_id: u32,
     input: *const FdtMeshInput,
 ) -> i32 {
+    fdt_session_set_target_ex(handle, target_id, input, 0, 0.0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fdt_session_set_target_ex(
+    handle: u64,
+    target_id: u32,
+    input: *const FdtMeshInput,
+    pre_clean: u8,
+    merge_distance: f32,
+) -> i32 {
     catch_unwind(|| {
         if input.is_null() {
             return -2;
         }
         let (base_mesh, world_mat) = read_mesh_input(&*input);
-        let state = Arc::new(Mutex::new(IslandTargetState::new(base_mesh, world_mat)));
+        let final_mesh = maybe_preclean_target(base_mesh, pre_clean != 0, merge_distance as f64);
+        let state = Arc::new(Mutex::new(IslandTargetState::new(final_mesh, world_mat)));
         if let Some(worker) = WORKER.get() {
             let mut st = worker.state.lock().unwrap_or_else(|e| e.into_inner());
             let key = (handle, target_id);
@@ -947,6 +984,17 @@ pub unsafe extern "C" fn fdt_session_set_target_async(
     target_id: u32,
     input: *const FdtMeshInput,
 ) -> i32 {
+    fdt_session_set_target_async_ex(handle, target_id, input, 0, 0.0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fdt_session_set_target_async_ex(
+    handle: u64,
+    target_id: u32,
+    input: *const FdtMeshInput,
+    pre_clean: u8,
+    merge_distance: f32,
+) -> i32 {
     catch_unwind(|| {
         if input.is_null() {
             return -2;
@@ -959,7 +1007,15 @@ pub unsafe extern "C" fn fdt_session_set_target_async(
         let worker = get_worker();
         let mut st = worker.state.lock().unwrap_or_else(|e| e.into_inner());
         let key = (handle, target_id);
-        st.pending_targets.insert(key, (base_mesh, world_mat));
+        st.pending_targets.insert(
+            key,
+            PendingTargetUpload {
+                base_mesh,
+                world_mat,
+                pre_clean: pre_clean != 0,
+                merge_distance: (merge_distance as f64).max(0.0),
+            },
+        );
         st.pending.remove(&key);
         st.completed_delta.remove(&key);
         st.completed_legacy.remove(&key);
@@ -1316,6 +1372,49 @@ pub unsafe extern "C" fn fdt_eval_free(ptr: *mut FdtEvalOutput) {
     });
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn fdt_clean_debris_shell(
+    input: *const FdtMeshInput,
+    is_cut_face: *const u8,
+    merge_distance: f32,
+    remove_internal_faces: u8,
+    include_edges: u8,
+) -> *mut FdtMeshOutput {
+    catch_unwind(|| {
+        if input.is_null() {
+            return std::ptr::null_mut();
+        }
+        let inp = &*input;
+        let (mut mesh, _world_mat) = read_mesh_input(inp);
+        let np = mesh.num_polys();
+        if !is_cut_face.is_null() && np > 0 {
+            let flags = std::slice::from_raw_parts(is_cut_face, np);
+            for (dst, &src) in mesh.is_cut_face.iter_mut().zip(flags.iter()) {
+                *dst = src != 0;
+            }
+        }
+        let cleaned = crate::shell_clean::clean_debris_shell(
+            &mesh,
+            remove_internal_faces != 0,
+            (merge_distance as f64).max(0.0),
+        );
+        let out = to_mesh_output(&cleaned, include_edges != 0);
+        Box::into_raw(Box::new(out))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fdt_mesh_output_free(ptr: *mut FdtMeshOutput) {
+    let _ = catch_unwind(|| {
+        if ptr.is_null() {
+            return;
+        }
+        let mut boxed = Box::from_raw(ptr);
+        free_mesh_output(&mut boxed);
+    });
+}
+
 #[cfg(test)]
 mod async_tests {
     use super::*;
@@ -1569,7 +1668,7 @@ mod async_tests {
 
     #[test]
     fn test_v210_async_target_and_chunk_owners() {
-        assert_eq!(fdt_engine_version(), 210);
+        assert!(fdt_engine_version() >= 210);
         let h = fdt_session_create();
         assert!(h > 0);
 

@@ -87,14 +87,14 @@ def _assert_non_overlapping(layout: viewport_hud.DockLayout) -> None:
 
 
 def test_u03_viewport_dock_progressive_phases_and_rebar() -> None:
-    # Phase A (0 cutters): only Cutter Style, +Add Box, Draw, Cancel — NO View or APPLY!
+    # Phase A (0 cutters): Cutter Style, +Add Box, Draw, Edit Source, Cancel — NO View or APPLY!
     la = viewport_hud.compute_dock_layout(1280.0, "APPLE_PHASE_A", cutter_label="Color")
     ids_a = [b.slot_id for b in la.buttons]
-    assert ids_a == ["cutter_style", "add_box", "draw", "cancel_zero"], ids_a
+    assert ids_a == ["cutter_style", "add_box", "draw", "edit_source", "cancel_zero"], ids_a
     assert "apply" not in ids_a and "view" not in ids_a
     _assert_non_overlapping(la)
 
-    # Phase B (>= 1 cutter, Material set): Cutter Style, +Box, Draw, View, APPLY, Pause (NO Cancel next to APPLY!)
+    # Phase B (>= 1 cutter, Material set): Cutter Style, +Box, Draw, View, Edit Source, APPLY, Pause
     lb = viewport_hud.compute_dock_layout(
         1280.0,
         "APPLE_PHASE_B",
@@ -104,11 +104,23 @@ def test_u03_viewport_dock_progressive_phases_and_rebar() -> None:
         has_cut_material=True,
     )
     ids_b = [b.slot_id for b in lb.buttons]
-    assert ids_b == ["cutter_style", "add_box", "draw", "view", "apply", "pause"], ids_b
+    assert ids_b == ["cutter_style", "add_box", "draw", "view", "edit_source", "apply", "pause"], ids_b
     apply_btn = next(b for b in lb.buttons if b.slot_id == "apply")
     assert apply_btn.style == "hero_green" and apply_btn.enabled is True
     assert "12" in apply_btn.label
     _assert_non_overlapping(lb)
+
+    # Edit Source Mode: status badge, Back to Cut hero, and direct APPLY when cutters > 0
+    ls = viewport_hud.compute_dock_layout(
+        1280.0,
+        "APPLE_EDIT_SOURCE",
+        active_cutters=4,
+        total_cutters=4,
+        has_output_enabled=True,
+    )
+    ids_s = [b.slot_id for b in ls.buttons]
+    assert ids_s == ["source_status", "edit_source", "apply"], ids_s
+    _assert_non_overlapping(ls)
 
     # Phase B with UNSET Cut Material: red Mat! alert pill appears!
     lb_nomat = viewport_hud.compute_dock_layout(

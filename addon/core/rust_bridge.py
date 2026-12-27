@@ -332,6 +332,38 @@ def get_dll() -> ctypes.CDLL | None:
             ]
             dll.fdt_session_set_target_async.restype = ctypes.c_int32
 
+        if ver >= 220:
+            dll.fdt_clean_debris_shell.argtypes = [
+                ctypes.POINTER(FdtMeshInput),
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_float,
+                ctypes.c_uint8,
+                ctypes.c_uint8,
+            ]
+            dll.fdt_clean_debris_shell.restype = ctypes.POINTER(FdtMeshOutput)
+
+            dll.fdt_mesh_output_free.argtypes = [ctypes.POINTER(FdtMeshOutput)]
+            dll.fdt_mesh_output_free.restype = None
+
+        if ver >= 221:
+            dll.fdt_session_set_target_ex.argtypes = [
+                ctypes.c_uint64,
+                ctypes.c_uint32,
+                ctypes.POINTER(FdtMeshInput),
+                ctypes.c_uint8,
+                ctypes.c_float,
+            ]
+            dll.fdt_session_set_target_ex.restype = ctypes.c_int32
+
+            dll.fdt_session_set_target_async_ex.argtypes = [
+                ctypes.c_uint64,
+                ctypes.c_uint32,
+                ctypes.POINTER(FdtMeshInput),
+                ctypes.c_uint8,
+                ctypes.c_float,
+            ]
+            dll.fdt_session_set_target_async_ex.restype = ctypes.c_int32
+
         _DLL = dll
         _DLL_VERSION = ver
         _DLL_ERROR = ""
@@ -354,6 +386,24 @@ def supports_delta_gpu() -> bool:
 
 def supports_async_target() -> bool:
     return get_dll_version() >= 210
+
+
+def supports_debris_shell_clean() -> bool:
+    return get_dll_version() >= 220
+
+
+def supports_source_preclean() -> bool:
+    return get_dll_version() >= 221
+
+
+def _get_preclean_settings() -> tuple[bool, float]:
+    sc = getattr(bpy.context, "scene", None)
+    settings = getattr(sc, "fdt_settings", None) if sc is not None else None
+    if settings is None:
+        return True, 0.001
+    enabled = bool(getattr(settings, "apply_clean_debris_shell", True))
+    merge_dist = max(0.0, float(getattr(settings, "apply_debris_merge_distance", 0.001)))
+    return enabled, merge_dist
 
 
 def is_available() -> bool:
@@ -383,6 +433,22 @@ def _ordered_uv_layers(mesh: bpy.types.Mesh) -> list:
             layers.remove(active_uv)
             layers.insert(0, active_uv)
     return layers
+
+
+def _ordered_uv_sources(mesh: bpy.types.Mesh) -> list[tuple[str, object, str]]:
+    """Return `(name, data_collection, prop_name)` for all UV layers PLUS any extra `CORNER FLOAT2` attributes (e.g. GeoNodes `UVMap0`)."""
+    sources: list[tuple[str, object, str]] = []
+    seen: set[str] = set()
+    for layer in _ordered_uv_layers(mesh):
+        sources.append((layer.name, layer.data, "uv"))
+        seen.add(layer.name)
+    for attr in mesh.attributes:
+        if attr.name in seen:
+            continue
+        if attr.domain == "CORNER" and attr.data_type == "FLOAT2":
+            sources.append((attr.name, attr.data, "vector"))
+            seen.add(attr.name)
+    return sources
 
 
 def bmesh_to_input(
@@ -519,13 +585,13 @@ def mesh_to_input(
         mesh.polygons.foreach_get("material_index", mat_ids)
     keepalive.append(mat_ids)
 
-    uv_layers = _ordered_uv_layers(mesh) if include_uvs else []
-    nuv = len(uv_layers)
+    uv_sources = _ordered_uv_sources(mesh) if include_uvs else []
+    nuv = len(uv_sources)
     if nuv > 0 and nl > 0:
         uv_data = np.empty(nuv * nl * 2, dtype=np.float32)
-        for idx, layer in enumerate(uv_layers):
+        for idx, (_name, data_col, prop_name) in enumerate(uv_sources):
             buf = np.empty(nl * 2, dtype=np.float32)
-            layer.data.foreach_get("uv", buf)
+            data_col.foreach_get(prop_name, buf)
             uv_data[idx * nl * 2 : (idx + 1) * nl * 2] = buf
     else:
         uv_data = np.empty(0, dtype=np.float32)
@@ -709,6 +775,7 @@ class _RustSessionEntry:
         self.handle = handle
         self.target_ids: dict[str, int] = {}
         self.target_sigs: dict[str, tuple] = {}
+        self.dirty_targets: set[str] = set()
         self.next_target_id: int = 1
         # Stable monotonic cutter IDs for v200 Delta API
         self.cutter_ids: dict[str, int] = {}
@@ -745,17 +812,86 @@ def get_cutter_name_for_id(session_id: str, cutter_id: int) -> str:
     return entry.cutter_id_to_name.get(int(cutter_id), "")
 
 
-def _target_signature(obj: bpy.types.Object) -> tuple:
+def compute_mesh_fingerprint(
+    obj: bpy.types.Object | None,
+    *,
+    include_pointer: bool = True,
+) -> tuple:
+    """Compute a fast vectorized geometry + topology + transform fingerprint for `obj`.
+
+    Catches vertex moves, edge flips, topology changes with identical vert/poly counts,
+    material/UV slot changes, and transform edits.
+    """
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return ()
     mesh = obj.data
+    nv = len(mesh.vertices)
+    ne = len(mesh.edges)
+    np_count = len(mesh.polygons)
+    nl = len(mesh.loops)
+    nuv = len(mesh.uv_layers)
+    nmat = len(mesh.materials)
+
     m = _compute_true_matrix_world(obj)
     mat_tuple = tuple(round(m[r][c], 5) for r in range(4) for c in range(4))
-    return (
-        mesh.as_pointer(),
-        len(mesh.vertices),
-        len(mesh.polygons),
-        len(mesh.uv_layers),
-        mat_tuple,
-    )
+    bb = obj.bound_box
+    bb_tuple = tuple(round(bb[i][j], 4) for i in (0, 6) for j in range(3)) if bb else ()
+
+    v_sig: tuple = ()
+    if nv > 0:
+        co = np.empty(nv * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", co)
+        if nv > 250_000:
+            stride = max(1, nv // 250_000)
+            co3 = co.reshape(-1, 3)[::stride]
+            co64 = co3.ravel().astype(np.float64)
+        else:
+            co3 = co.reshape(-1, 3)
+            co64 = co.astype(np.float64)
+        sums = co3.sum(axis=0, dtype=np.float64)
+        ssq = float(np.dot(co64, co64))
+        v_sig = (
+            round(float(sums[0]), 4),
+            round(float(sums[1]), 4),
+            round(float(sums[2]), 4),
+            round(ssq, 3),
+        )
+
+    l_sig: tuple = ()
+    if nl > 0:
+        lv = np.empty(nl, dtype=np.int32)
+        mesh.loops.foreach_get("vertex_index", lv)
+        if nl > 500_000:
+            stride = max(1, nl // 500_000)
+            lv_s = lv[::stride].astype(np.int64)
+        else:
+            lv_s = lv.astype(np.int64)
+        weights = (np.arange(len(lv_s), dtype=np.int64) & 255) + 1
+        l_sig = (int(lv_s.sum()), int(np.dot(lv_s, weights)))
+
+    ptr = int(mesh.as_pointer()) if include_pointer else 0
+    return (ptr, nv, ne, np_count, nl, nuv, nmat, mat_tuple, bb_tuple, v_sig, l_sig)
+
+
+def _target_signature(obj: bpy.types.Object) -> tuple:
+    return compute_mesh_fingerprint(obj, include_pointer=True)
+
+
+def invalidate_session_targets(
+    session_id: str,
+    target_names: Sequence[str] | None = None,
+) -> None:
+    """Force Rust to re-upload target mesh(es) and rebuild BVH + SpatialChunks on next eval."""
+    entry = _SESSION_CACHE.get(session_id)
+    if entry is None:
+        return
+    names = list(target_names) if target_names is not None else list(entry.target_sigs.keys())
+    for tname in names:
+        entry.target_sigs.pop(tname, None)
+        entry.dirty_targets.add(tname)
+        tid = entry.target_ids.get(tname)
+        if tid is not None:
+            entry.uploaded_cutters_by_target.pop(tid, None)
 
 
 def has_session_target(session_id: str, target_obj: bpy.types.Object) -> bool:
@@ -763,7 +899,11 @@ def has_session_target(session_id: str, target_obj: bpy.types.Object) -> bool:
     entry = _SESSION_CACHE.get(session_id)
     if entry is None:
         return False
-    return entry.target_sigs.get(target_obj.name) == _target_signature(target_obj)
+    if target_obj.name in entry.dirty_targets:
+        return False
+    pre_clean, merge_dist = _get_preclean_settings()
+    expected_sig = (_target_signature(target_obj), pre_clean, round(merge_dist, 6))
+    return entry.target_sigs.get(target_obj.name) == expected_sig
 
 
 def ensure_session_target(
@@ -786,13 +926,36 @@ def ensure_session_target(
         _SESSION_CACHE[session_id] = entry
 
     tid = entry.get_or_assign_id(target_obj.name)
-    sig = _target_signature(target_obj)
+    pre_clean, merge_dist = _get_preclean_settings()
+    sig = (_target_signature(target_obj), pre_clean, round(merge_dist, 6))
     uploaded = False
-    if force_upload or entry.target_sigs.get(target_obj.name) != sig:
+    is_dirty = target_obj.name in entry.dirty_targets
+    if force_upload or is_dirty or entry.target_sigs.get(target_obj.name) != sig:
         inp, keepalive = mesh_to_input(
             target_obj.data, _compute_true_matrix_world(target_obj), include_uvs=True
         )
-        if allow_async and supports_async_target():
+        if supports_source_preclean():
+            if allow_async:
+                rc = int(
+                    dll.fdt_session_set_target_async_ex(
+                        entry.handle,
+                        tid,
+                        ctypes.byref(inp),
+                        ctypes.c_uint8(1 if pre_clean else 0),
+                        ctypes.c_float(merge_dist),
+                    )
+                )
+            else:
+                rc = int(
+                    dll.fdt_session_set_target_ex(
+                        entry.handle,
+                        tid,
+                        ctypes.byref(inp),
+                        ctypes.c_uint8(1 if pre_clean else 0),
+                        ctypes.c_float(merge_dist),
+                    )
+                )
+        elif allow_async and supports_async_target():
             rc = int(dll.fdt_session_set_target_async(entry.handle, tid, ctypes.byref(inp)))
         else:
             rc = int(dll.fdt_session_set_target(entry.handle, tid, ctypes.byref(inp)))
@@ -800,6 +963,7 @@ def ensure_session_target(
         if rc != 0:
             return None
         entry.target_sigs[target_obj.name] = sig
+        entry.dirty_targets.discard(target_obj.name)
         entry.uploaded_cutters_by_target.pop(tid, None)
         uploaded = True
 
@@ -1374,6 +1538,101 @@ def commit_target_cached_eval(
         return res_ok, pieces_ok
     finally:
         dll.fdt_eval_free(eval_ptr)
+
+
+def clean_debris_shell(
+    mesh: bpy.types.Mesh,
+    matrix_world: Matrix,
+    cut_material: bpy.types.Material | None = None,
+    *,
+    remove_internal_faces: bool = True,
+    merge_distance: float = 0.001,
+    include_edges: bool = True,
+    apply_custom_normals: bool = False,
+) -> tuple[bool, dict[str, int]]:
+    """Run Rust v220 Apply-only Outer-Shell Extraction & 27-neighbor vertex weld on `mesh`.
+
+    Preserves all UV layers, Material slots, `fdt_orig` cut-face flags, and Custom Split Normals.
+    Returns `(ok, stats)` where `stats` contains `verts_before`, `verts_after`, `polys_before`, `polys_after`.
+    """
+    dll = get_dll()
+    if dll is None or _DLL_VERSION < 220:
+        return False, {}
+    if mesh is None or len(mesh.polygons) == 0:
+        return False, {}
+
+    verts_before = len(mesh.vertices)
+    polys_before = len(mesh.polygons)
+    nl = len(mesh.loops)
+
+    uv_names = [name for name, _data_col, _prop_name in _ordered_uv_sources(mesh)]
+    src_materials = [mesh.materials[i] for i in range(len(mesh.materials))]
+
+    inp, keepalive = mesh_to_input(mesh, matrix_world, include_uvs=True)
+
+    # Prefer preserved `fdt_nrm` attribute if present (e.g. during Apply before normals_split_custom_set)
+    nrm_attr = mesh.attributes.get(PRESERVED_NRM_ATTR)
+    if (
+        nrm_attr is not None
+        and nrm_attr.domain == "CORNER"
+        and nrm_attr.data_type == "FLOAT_VECTOR"
+        and len(nrm_attr.data) == nl
+        and nl > 0
+    ):
+        nrm_arr = np.empty(nl * 3, dtype=np.float32)
+        nrm_attr.data.foreach_get("vector", nrm_arr)
+        keepalive.append(nrm_arr)
+        inp.loop_normals = nrm_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+    # Pass existing `fdt_orig` cut-face flags so cut caps stay tagged after self-intersection split
+    cut_ptr = None
+    orig_attr = mesh.attributes.get(ORIG_ATTR_NAME)
+    if (
+        orig_attr is not None
+        and orig_attr.domain == "FACE"
+        and len(orig_attr.data) == polys_before
+    ):
+        orig_vals = np.empty(polys_before, dtype=np.float32)
+        orig_attr.data.foreach_get("value", orig_vals)
+        cut_flags = (orig_vals < 0.5).astype(np.uint8)
+        keepalive.append(cut_flags)
+        cut_ptr = cut_flags.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+
+    out_ptr = dll.fdt_clean_debris_shell(
+        ctypes.byref(inp),
+        cut_ptr,
+        ctypes.c_float(max(0.0, float(merge_distance))),
+        ctypes.c_uint8(1 if remove_internal_faces else 0),
+        ctypes.c_uint8(1 if include_edges else 0),
+    )
+    if not out_ptr:
+        return False, {}
+
+    try:
+        out_struct = out_ptr.contents
+        if int(out_struct.num_polys) == 0:
+            # Safety guard: never wipe a mesh completely empty if winding classification failed
+            return False, {}
+        has_nrm = bool(out_struct.loop_normals)
+        ok = write_output_to_mesh(
+            out_struct,
+            mesh,
+            uv_names,
+            src_materials,
+            cut_material,
+            write_orig_attr=orig_attr is not None,
+            apply_custom_normals=apply_custom_normals,
+            write_nrm_attr=has_nrm,
+        )
+        stats = {
+            "verts_before": verts_before,
+            "verts_after": len(mesh.vertices),
+            "polys_before": polys_before,
+            "polys_after": len(mesh.polygons),
+        }
+        return ok, stats
+    finally:
+        dll.fdt_mesh_output_free(out_ptr)
 
 
 def destroy_session(session_id: str) -> None:

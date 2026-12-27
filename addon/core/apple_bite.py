@@ -5,6 +5,7 @@ Zero UI code here — called by N-Panel, Floating Menu, PySide6 Window, and auto
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Iterable, Sequence
@@ -74,6 +75,8 @@ CUTTER_ROUGH_PROP = "fdt_cutter_rough"
 RESULT_SOURCE_PROP = "fdt_source_name"
 PIECE_COLOR_PROP = "fdt_piece_color"
 STASHED_NAME_PROP = "fdt_stashed_name"
+BAKED_SIG_PROP = "fdt_mesh_sig"
+SOURCE_SIG_PROP = "fdt_source_sig"
 MAX_BLENDER_NAME = 63
 
 COLOR_PALETTE = CUTTER_COLOR_PALETTE
@@ -781,8 +784,91 @@ def _create_working_copy(
     obj.matrix_world = _compute_true_matrix_world(source_obj)
     obj[RESULT_SOURCE_PROP] = source_obj.name
     obj[OBJ_SESSION_ID_PROP] = session_id
+    obj[SOURCE_SIG_PROP] = _encode_mesh_sig(source_obj)
     target_col.objects.link(obj)
     return obj
+
+
+def _encode_mesh_sig(obj: bpy.types.Object | None) -> str:
+    """Serialize a pointer-free mesh geometry/topology fingerprint for edit detection."""
+    fp = rust_bridge.compute_mesh_fingerprint(obj, include_pointer=False)
+    return json.dumps(fp)
+
+
+def _stamp_mesh_sig(obj: bpy.types.Object | None) -> None:
+    """Record current mesh geometry fingerprint on a baked Final or paused Result object."""
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return
+    obj[BAKED_SIG_PROP] = _encode_mesh_sig(obj)
+
+
+def _is_mesh_edited_since_stamp(obj: bpy.types.Object | None) -> bool:
+    """Return True if `obj` was stamped previously and its mesh/transform has since changed."""
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return False
+    stamped = obj.get(BAKED_SIG_PROP)
+    if not stamped:
+        return False
+    return str(stamped) != _encode_mesh_sig(obj)
+
+
+def detect_external_mesh_edits(session: AppleBiteSession | None) -> list[str]:
+    """Return names of baked Final or paused Result meshes edited externally after Pause/Apply."""
+    if session is None:
+        return []
+    cols = session.get_collections()
+    edited: list[str] = []
+    seen: set[str] = set()
+
+    final_col = cols.get("final")
+    if final_col is not None:
+        for obj in final_col.objects:
+            if str(obj.get(OBJ_SESSION_ID_PROP, "") or "") != session.session_id:
+                continue
+            if obj.name not in seen and _is_mesh_edited_since_stamp(obj):
+                seen.add(obj.name)
+                edited.append(obj.name)
+
+    results_col = cols.get("results")
+    if results_col is not None:
+        for obj in results_col.objects:
+            if obj.name not in seen and _is_mesh_edited_since_stamp(obj):
+                seen.add(obj.name)
+                edited.append(obj.name)
+
+    return edited
+
+
+def can_auto_sync_res_edits(session: AppleBiteSession | None) -> bool:
+    """Return True when session is paused before first Apply with 0 active cutters (safe 1:1 sync)."""
+    if session is None:
+        return False
+    cols = session.get_collections()
+    final_col = cols.get("final")
+    has_baked_self = (
+        final_col is not None
+        and any(str(o.get(OBJ_SESSION_ID_PROP, "")) == session.session_id for o in final_col.objects)
+    )
+    if has_baked_self:
+        return False
+    return len(session.get_valid_cutters(include_muted=False)) == 0
+
+
+def _refresh_working_copy_from_source(
+    res_obj: bpy.types.Object,
+    source_obj: bpy.types.Object,
+) -> None:
+    """Replace `res_obj.data` with a fresh copy of `source_obj.data` and sync transform/sig."""
+    if res_obj.type != "MESH" or source_obj.type != "MESH" or source_obj.data is None:
+        return
+    old_m = res_obj.data
+    new_m = source_obj.data.copy()
+    new_m.name = f"{res_obj.name}_Mesh"[:MAX_BLENDER_NAME]
+    res_obj.data = new_m
+    res_obj.matrix_world = _compute_true_matrix_world(source_obj)
+    res_obj[SOURCE_SIG_PROP] = _encode_mesh_sig(source_obj)
+    if old_m is not None and old_m.users == 0:
+        bpy.data.meshes.remove(old_m)
 
 
 def _ensure_history_pass_containers(
@@ -860,6 +946,8 @@ def _teardown_active_workspace(
         set_collection_hidden(view_layer, cutters_col, True)
 
     if vault_col is not None:
+        if root_col is not None:
+            relink_collection(vault_col, root_col)
         set_collection_hidden(view_layer, vault_col, True)
 
     if session.is_legacy:
@@ -1119,11 +1207,33 @@ def resume_session(
     # Isolate view to ONLY this re-edited session (hides baked Final pieces & all other objects)
     _isolate_reedit_session_objects(context, sess)
 
+    # If paused before first Apply with 0 active cutters and user edited FDT_Res_*,
+    # auto-sync those topology edits cleanly back into the uncut Vault originals!
+    synced_from_res = 0
+    if can_auto_sync_res_edits(sess) and cols.get("results") is not None and cols.get("vault") is not None:
+        vault_by_name = {o.name: o for o in cols["vault"].objects if o.type == "MESH"}
+        for res_obj in list(cols["results"].objects):
+            if not _is_mesh_edited_since_stamp(res_obj):
+                continue
+            src_name = str(res_obj.get(RESULT_SOURCE_PROP, "") or "")
+            orig = vault_by_name.get(src_name)
+            if orig is None or orig.data is None or res_obj.data is None:
+                continue
+            old_m = orig.data
+            new_m = res_obj.data.copy()
+            new_m.name = old_m.name if old_m.users <= 1 else f"{orig.name}_Mesh"[:MAX_BLENDER_NAME]
+            orig.data = new_m
+            orig.matrix_world = _compute_true_matrix_world(res_obj)
+            if old_m is not None and old_m.users == 0:
+                bpy.data.meshes.remove(old_m)
+            rust_bridge.invalidate_session_targets(sess.session_id, [orig.name])
+            synced_from_res += 1
+
     # Flush view-layer / depsgraph so newly un-excluded cutters & modifiers evaluate cleanly
     context.view_layer.update()
 
     save_session(scene, sess)
-    rebuild_session(context)
+    rebuild_session(context, force_refresh_source=(synced_from_res > 0))
 
     # Select cutters (or results if no cutters) so user can immediately edit
     cutters = [c for c, _ in sess.get_valid_cutters(include_muted=True)]
@@ -1132,7 +1242,151 @@ def resume_session(
     elif results_col is not None:
         safe_select_objects(context, list(results_col.objects))
 
+    if synced_from_res > 0:
+        return True, f"Re-opened '{session_id}' and synced {synced_from_res} edited mesh(es) into source", sess
     return True, f"Re-opened cut session '{session_id}' for editing", sess
+
+
+def enter_edit_source_mode(context: bpy.types.Context) -> tuple[bool, str]:
+    """Temporarily reveal the uncut Vault source mesh(es) for non-destructive topology editing.
+
+    Keeps `_FDT_History` excluded by relinking only this session's Vault under `_FDT_Active`,
+    hides working Results/Pieces, and locks Cutters as non-selectable reference wireframes.
+    """
+    scene = context.scene
+    session = load_session(scene)
+    if session is None:
+        return False, "No open Apple Bite cut job"
+    if session.editing_source:
+        return True, "Already editing source mesh"
+
+    if context.mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError as exc:
+            print(f"[FullDestruc_Tool] enter_edit_source mode_set(OBJECT) skipped: {exc}")
+
+    cols = session.get_collections()
+    vault_col = cols.get("vault")
+    results_col = cols.get("results")
+    pieces_col = cols.get("pieces")
+    if vault_col is None:
+        return False, "Original Vault collection not found for this session"
+
+    targets = session.get_target_objects()
+    if not targets:
+        return False, "No source mesh found in Vault"
+
+    with live_sync.suspend():
+        active_root = get_or_create_collection(ACTIVE_ROOT_NAME, parent=scene.collection, color_tag="COLOR_03")
+        set_collection_excluded(context.view_layer, active_root, False)
+
+        # Hide working Results & Pieces so only the true uncut source mesh is visible
+        if results_col is not None:
+            set_collection_hidden(context.view_layer, results_col, True)
+        if pieces_col is not None:
+            set_collection_hidden(context.view_layer, pieces_col, True)
+
+        # Relink ONLY this session's Vault under _FDT_Active so other buildings' history stays excluded
+        relink_collection(vault_col, active_root)
+        set_collection_excluded(context.view_layer, vault_col, False)
+        for orig in targets:
+            orig.hide_viewport = False
+            try:
+                orig.hide_set(False)
+            except RuntimeError as exc:
+                print(f"[FullDestruc_Tool] enter_edit_source hide_set skipped for '{orig.name}': {exc}")
+
+        # Lock Cutters as non-selectable wireframe guides so artist sees cut boundaries while modeling
+        sel_backup: dict[str, bool] = {}
+        for entry in session.cutters:
+            c_obj = bpy.data.objects.get(entry.name)
+            if c_obj is None or c_obj.type != "MESH":
+                continue
+            sel_backup[c_obj.name] = bool(c_obj.hide_select)
+            c_obj.hide_select = True
+            c_obj.display_type = "WIRE"
+
+        session.edit_source_cutter_select = sel_backup
+        session.editing_source = True
+        save_session(scene, session)
+        context.view_layer.update()
+
+    safe_select_objects(context, targets, active=targets[0])
+    if len(targets) == 1:
+        try:
+            bpy.ops.object.mode_set(mode="EDIT")
+        except RuntimeError as exc:
+            print(f"[FullDestruc_Tool] enter_edit_source mode_set(EDIT) skipped: {exc}")
+
+    return True, f"Editing source mesh ({len(targets)}) — click 'Back to Cut' when done"
+
+
+def exit_edit_source_mode(
+    context: bpy.types.Context,
+    rebuild: bool = True,
+) -> tuple[bool, str]:
+    """Commit source mesh topology edits, return Vault to _FDT_History, and rebuild cuts."""
+    scene = context.scene
+    session = load_session(scene)
+    if session is None:
+        return False, "No open Apple Bite cut job"
+    if not session.editing_source:
+        return True, "Already in Cut Mode"
+
+    # Flush any Edit Mode BMesh changes into orig.data before parking Vault
+    if context.mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError as exc:
+            print(f"[FullDestruc_Tool] exit_edit_source mode_set(OBJECT) skipped: {exc}")
+
+    cols = session.get_collections()
+    root_col = cols.get("root")
+    vault_col = cols.get("vault")
+    results_col = cols.get("results")
+    pieces_col = cols.get("pieces")
+
+    with live_sync.suspend():
+        if vault_col is not None:
+            if root_col is not None:
+                relink_collection(vault_col, root_col)
+            set_collection_hidden(context.view_layer, vault_col, True)
+
+        if not session.is_legacy:
+            history_root = bpy.data.collections.get(HISTORY_ROOT_NAME)
+            if history_root is not None:
+                set_collection_excluded(context.view_layer, history_root, True)
+
+        if results_col is not None:
+            set_collection_hidden(context.view_layer, results_col, False)
+        if pieces_col is not None:
+            set_collection_hidden(context.view_layer, pieces_col, False)
+
+        # Restore Cutter selectability & normal visuals
+        saved_sel = dict(session.edit_source_cutter_select or {})
+        for entry in session.cutters:
+            c_obj = bpy.data.objects.get(entry.name)
+            if c_obj is None or c_obj.type != "MESH":
+                continue
+            c_obj.hide_select = bool(saved_sel.get(c_obj.name, False))
+            apply_cutter_visuals(c_obj, get_cutter_color(c_obj, entry), muted=entry.muted)
+
+        session.edit_source_cutter_select.clear()
+        session.editing_source = False
+        rust_bridge.invalidate_session_targets(session.session_id)
+        save_session(scene, session)
+        context.view_layer.update()
+
+    if rebuild:
+        rebuild_session(context, force_refresh_source=True)
+        cutters = [c for c, _ in session.get_valid_cutters(include_muted=True)]
+        if cutters:
+            safe_select_objects(context, [cutters[-1]], active=cutters[-1])
+        elif results_col is not None:
+            safe_select_objects(context, list(results_col.objects))
+
+    return True, "Returned to Cut Mode with updated source topology"
 
 
 def _remove_objects_in_collection(col: bpy.types.Collection | None) -> None:
@@ -1412,6 +1666,7 @@ def rebuild_session(
     solver_override: str | None = None,
     for_apply: bool = False,
     dirty_cutter_names: set[str] | None = None,
+    force_refresh_source: bool = False,
 ) -> bool:
     """Rebuild all non-destructive Results and Pieces (uses Rust Engine when selected, else Blender modifiers)."""
     scene = context.scene
@@ -1469,17 +1724,12 @@ def rebuild_session(
                     res_obj.type == "MESH"
                     and orig.type == "MESH"
                     and (
-                        len(res_obj.data.polygons) != len(orig.data.polygons)
-                        or len(res_obj.data.vertices) != len(orig.data.vertices)
+                        force_refresh_source
+                        or _encode_mesh_sig(res_obj) != _encode_mesh_sig(orig)
                     )
                 ):
-                    # Restore clean uncut working mesh if last cutter was just deleted/muted
-                    old_m = res_obj.data
-                    new_m = orig.data.copy()
-                    new_m.name = f"{res_obj.name}_Mesh"[:MAX_BLENDER_NAME]
-                    res_obj.data = new_m
-                    if old_m is not None and old_m.users == 0:
-                        bpy.data.meshes.remove(old_m)
+                    # Restore clean uncut working mesh if last cutter was deleted/muted or source changed
+                    _refresh_working_copy_from_source(res_obj, orig)
                 _clear_fdt_modifiers(res_obj)
                 # Kick off non-blocking background BVH + SpatialChunks + Base GPU build!
                 rust_bridge.preupload_target_async(session.session_id, orig)
@@ -1547,6 +1797,8 @@ def rebuild_session(
         if res_obj is None:
             res_name = f"FDT_Res_{orig.name}"[:MAX_BLENDER_NAME]
             res_obj = _create_working_copy(orig, res_name, results_col, session.session_id)
+        elif force_refresh_source or str(res_obj.get(SOURCE_SIG_PROP, "")) != _encode_mesh_sig(orig):
+            _refresh_working_copy_from_source(res_obj, orig)
         _ensure_mark_and_uv_stack(res_obj, scene, diff_ops, solver=solver)
 
     # Rebuild Pieces cleanly (one piece per target x active cutter, non-overlapping)
@@ -2979,55 +3231,69 @@ def _dissolve_cut_triangulation_in_bmesh(
     orig_layer,
     nrm_layer,
     uv_layers: Sequence,
+    dissolve_all_coplanar_tris: bool = False,
 ) -> None:
     """Safely merge coplanar CDT triangles created by cutting (cut caps + cut-touched original triangles).
 
+    When `dissolve_all_coplanar_tris=True` (used on cleaned Debris Pieces), also dissolves
+    coplanar triangulation created by self-intersection splits on original walls.
     Untouched original quads/n-gons stay 100% intact; UV seams, material boundaries, sharp split normals,
     cut-border edges, rough displaced surfaces, and hole-bridging edges are strictly preserved.
     """
-    if orig_layer is None or len(bm.faces) < 2:
+    if len(bm.faces) < 2:
+        return
+    if orig_layer is None and not dissolve_all_coplanar_tris:
         return
 
     from collections import deque
 
+    coplanar_dot = 0.999 if dissolve_all_coplanar_tris else 0.9998
+    uv_tol = 1e-3 if dissolve_all_coplanar_tris else 1e-4
+    nrm_dot = 0.995 if dissolve_all_coplanar_tris else 0.998
+
     bm.normal_update()
     grp_layer = bm.faces.layers.int.new("_fdt_merge_grp")
     try:
-        # 1. Tag Group 1 = Cut cap faces (`fdt_orig < 0.5`), seed Group 2 = cut-adjacent orig triangles
+        # 1. Tag Group 1 = Cut cap faces (`fdt_orig < 0.5`), seed Group 2 = orig triangles to dissolve
         queue: deque[bmesh.types.BMFace] = deque()
         for f in bm.faces:
             if not f.is_valid:
                 continue
-            if f[orig_layer] < 0.5:
+            if orig_layer is not None and f[orig_layer] < 0.5:
                 f[grp_layer] = 1
+            elif dissolve_all_coplanar_tris and len(f.verts) == 3:
+                f[grp_layer] = 2
             else:
                 f[grp_layer] = 0
 
-        for e in bm.edges:
-            if not e.is_valid or len(e.link_faces) != 2:
-                continue
-            f0, f1 = e.link_faces[0], e.link_faces[1]
-            o0 = f0[orig_layer] >= 0.5
-            o1 = f1[orig_layer] >= 0.5
-            if o0 != o1:
-                orig_f = f0 if o0 else f1
-                if len(orig_f.verts) == 3 and orig_f[grp_layer] == 0:
-                    orig_f[grp_layer] = 2
-                    queue.append(orig_f)
+        if not dissolve_all_coplanar_tris and orig_layer is not None:
+            for e in bm.edges:
+                if not e.is_valid or len(e.link_faces) != 2:
+                    continue
+                f0, f1 = e.link_faces[0], e.link_faces[1]
+                o0 = f0[orig_layer] >= 0.5
+                o1 = f1[orig_layer] >= 0.5
+                if o0 != o1:
+                    orig_f = f0 if o0 else f1
+                    if len(orig_f.verts) == 3 and orig_f[grp_layer] == 0:
+                        orig_f[grp_layer] = 2
+                        queue.append(orig_f)
 
-        # Flood-fill Group 2 across coplanar, continuous-UV, smooth-normal original triangles only
-        # (stops at untouched quads/n-gons, sharp edges, UV seams, material changes, and cut borders)
-        while queue:
-            cur = queue.popleft()
-            for e in cur.edges:
-                if len(e.link_faces) != 2:
-                    continue
-                nb = e.link_faces[0] if e.link_faces[1] == cur else e.link_faces[1]
-                if nb[grp_layer] != 0 or nb[orig_layer] < 0.5 or len(nb.verts) != 3:
-                    continue
-                if _is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer):
-                    nb[grp_layer] = 2
-                    queue.append(nb)
+            # Flood-fill Group 2 across coplanar, continuous-UV, smooth-normal original triangles only
+            # (stops at untouched quads/n-gons, sharp edges, UV seams, material changes, and cut borders)
+            while queue:
+                cur = queue.popleft()
+                for e in cur.edges:
+                    if len(e.link_faces) != 2:
+                        continue
+                    nb = e.link_faces[0] if e.link_faces[1] == cur else e.link_faces[1]
+                    if nb[grp_layer] != 0 or nb[orig_layer] < 0.5 or len(nb.verts) != 3:
+                        continue
+                    if _is_safe_coplanar_interior_edge(
+                        e, uv_layers, nrm_layer, coplanar_dot=coplanar_dot, uv_tol=uv_tol, nrm_dot=nrm_dot
+                    ):
+                        nb[grp_layer] = 2
+                        queue.append(nb)
 
         # 2. Pass A: Dissolve purely interior Steiner/CDT vertices (all incident faces in same non-zero group
         #    and all incident edges safe to dissolve)
@@ -3040,25 +3306,40 @@ def _dissolve_cut_triangulation_in_bmesh(
                 continue
             if any(f[grp_layer] != g0 for f in v.link_faces[1:]):
                 continue
-            if all(_is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer) for e in v.link_edges):
+            if all(
+                _is_safe_coplanar_interior_edge(
+                    e, uv_layers, nrm_layer, coplanar_dot=coplanar_dot, uv_tol=uv_tol, nrm_dot=nrm_dot
+                )
+                for e in v.link_edges
+            ):
                 interior_verts.append(v)
         if interior_verts:
             bmesh.ops.dissolve_verts(bm, verts=interior_verts)
             bm.normal_update()
 
         # 3. Pass B: Dissolve remaining safe coplanar interior edges within each merge group.
-        #    `use_verts=False` protects boundary vertices from losing UV/normal seams (straight 2-way
-        #    boundary verts are cleaned safely in the next step with full UV/normal/material guards).
-        candidate_edges: list[bmesh.types.BMEdge] = []
-        for e in bm.edges:
-            if not e.is_valid or len(e.link_faces) != 2:
-                continue
-            g0 = e.link_faces[0][grp_layer]
-            if g0 == 0 or g0 != e.link_faces[1][grp_layer]:
-                continue
-            if _is_safe_coplanar_interior_edge(e, uv_layers, nrm_layer):
-                candidate_edges.append(e)
-        if candidate_edges:
+        #    When `dissolve_all_coplanar_tris=True`, also allow dissolving coplanar edges between
+        #    a triangle and an adjacent coplanar quad/n-gon on the same original plane (e.g. a
+        #    partial self-intersection split on a flat box face).
+        for _ in range(2):
+            candidate_edges: list[bmesh.types.BMEdge] = []
+            for e in bm.edges:
+                if not e.is_valid or len(e.link_faces) != 2:
+                    continue
+                f0, f1 = e.link_faces[0], e.link_faces[1]
+                g0 = f0[grp_layer]
+                g1 = f1[grp_layer]
+                if g0 == 0 and g1 == 0:
+                    continue
+                if g0 != g1:
+                    if not (dissolve_all_coplanar_tris and ((g0 == 2 and g1 == 0) or (g1 == 2 and g0 == 0))):
+                        continue
+                if _is_safe_coplanar_interior_edge(
+                    e, uv_layers, nrm_layer, coplanar_dot=coplanar_dot, uv_tol=uv_tol, nrm_dot=nrm_dot
+                ):
+                    candidate_edges.append(e)
+            if not candidate_edges:
+                break
             bmesh.ops.dissolve_edges(
                 bm,
                 edges=candidate_edges,
@@ -3078,6 +3359,40 @@ def _dissolve_cut_triangulation_in_bmesh(
         bm.faces.ensure_lookup_table()
 
 
+def _remove_degenerate_sliver_faces(
+    bm: bmesh.types.BMesh,
+    area_eps: float = 1e-7,
+    altitude_eps: float = 1e-4,
+) -> int:
+    """Remove zero-area and collinear needle/sliver triangles (altitude < 0.1 mm) plus any
+    resulting loose edges/vertices."""
+    degen: list[bmesh.types.BMFace] = []
+    for f in bm.faces:
+        if not f.is_valid:
+            continue
+        area = f.calc_area()
+        if area < area_eps:
+            degen.append(f)
+            continue
+        if len(f.verts) == 3:
+            max_e = max((e.calc_length() for e in f.edges), default=0.0)
+            if max_e > 1e-6 and (2.0 * area / max_e) < altitude_eps:
+                degen.append(f)
+    if not degen:
+        return 0
+    bmesh.ops.delete(bm, geom=degen, context="FACES")
+    loose_edges = [e for e in bm.edges if e.is_valid and not e.link_faces]
+    if loose_edges:
+        bmesh.ops.delete(bm, geom=loose_edges, context="EDGES")
+    loose_verts = [v for v in bm.verts if v.is_valid and not v.link_edges]
+    if loose_verts:
+        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    return len(degen)
+
+
 def _postprocess_baked_mesh(
     obj: bpy.types.Object,
     cut_material: bpy.types.Material | None,
@@ -3085,6 +3400,8 @@ def _postprocess_baked_mesh(
     uv_scale: float = 0.5,
     is_cut_main: bool = False,
     orig_is_smooth: bool | None = None,
+    dissolve_all_coplanar_tris: bool = False,
+    weld_distance: float = 0.0,
 ) -> int:
     """Clean degenerate slivers, auto-fill unfilled solid cut-plane cavities, dissolve coplanar
     cut-created triangulation, safely dissolve collinear 2-way vertices (preserving UVs & normals),
@@ -3116,10 +3433,16 @@ def _postprocess_baked_mesh(
     orig_layer = bm.faces.layers.float.get(ORIG_ATTR_NAME)
     nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
 
-    # 1. Remove microscopic zero-area degenerate sliver faces cleanly
-    degen_faces = [f for f in bm.faces if f.calc_area() < 1e-8]
-    if degen_faces:
-        bmesh.ops.delete(bm, geom=degen_faces, context="FACES")
+    # 0. Weld island-boundary seam vertices (and close/overlapping vertices when enabled)
+    #    BEFORE cap_fill, coplanar dissolve, and 2-way collinear dissolve so seams stitch watertight.
+    if weld_distance > 0.0 and len(bm.verts) > 0:
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=float(weld_distance))
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+
+    # 1. Remove microscopic zero-area & collinear needle/sliver faces cleanly
+    _remove_degenerate_sliver_faces(bm)
 
     # 1b. Auto-fill remaining unfilled solid holes strictly on active cut planes (never windows/rooms!)
     auto_filled_tris = 0
@@ -3136,49 +3459,72 @@ def _postprocess_baked_mesh(
         nrm_layer = bm.loops.layers.float_vector.get(rust_bridge.PRESERVED_NRM_ATTR)
 
     # 1c. Dissolve coplanar CDT triangles on cut caps & cut-touched original faces (keeps untouched quads intact!)
-    _dissolve_cut_triangulation_in_bmesh(bm, orig_layer, nrm_layer, uv_layers)
+    _dissolve_cut_triangulation_in_bmesh(
+        bm,
+        orig_layer,
+        nrm_layer,
+        uv_layers,
+        dissolve_all_coplanar_tris=dissolve_all_coplanar_tris,
+    )
+    # 1d. Catch any collinear needle/sliver triangles exposed by coplanar edge dissolve
+    _remove_degenerate_sliver_faces(bm)
 
-    # 2. Dissolve straight 2-way vertices ONLY when safe (skip UV seams, sharp normal breaks,
-    #    material boundaries, and cut-border vertices so shape & normals stay 100% intact).
-    straight_verts = []
-    for v in bm.verts:
-        if len(v.link_edges) == 2:
+    # 2. Dissolve straight 2-way collinear vertices safely (including along 90-degree corners,
+    #    UV seams, material boundaries, and cut borders!):
+    #    Check per-face linearity along `va -> v -> vb` instead of comparing across different
+    #    incident faces — dissolving `v` preserves the seam between faces 100% identically as
+    #    long as each face's own UV & normal at `v` matches the linear interpolation of `va..vb`.
+    for _ in range(3):
+        straight_verts = []
+        for v in bm.verts:
+            if not v.is_valid or len(v.link_edges) != 2:
+                continue
             e1, e2 = v.link_edges[0], v.link_edges[1]
-            v1 = e1.other_vert(v).co - v.co
-            v2 = e2.other_vert(v).co - v.co
-            if v1.length > 1e-6 and v2.length > 1e-6:
-                if v1.normalized().dot(v2.normalized()) < -0.9999:
+            va = e1.other_vert(v)
+            vb = e2.other_vert(v)
+            v1 = va.co - v.co
+            v2 = vb.co - v.co
+            l1 = v1.length
+            l2 = v2.length
+            if l1 > 1e-6 and l2 > 1e-6:
+                if (v1 / l1).dot(v2 / l2) < -0.9999:
+                    t = l1 / (l1 + l2)
                     skip = False
-                    if len(v.link_loops) > 1:
-                        # Protect UV seams
+                    for lp in v.link_loops:
+                        lp_prev = lp.link_loop_prev
+                        lp_next = lp.link_loop_next
+                        # Match `va`/`vb` to `lp_prev`/`lp_next` on this face
+                        if lp_prev.vert == va and lp_next.vert == vb:
+                            la, lb = lp_prev, lp_next
+                        elif lp_prev.vert == vb and lp_next.vert == va:
+                            la, lb = lp_next, lp_prev
+                        else:
+                            skip = True
+                            break
+                        # Check per-face UV linearity along the straight edge
                         for uv_l in uv_layers:
-                            ref_uv = v.link_loops[0][uv_l].uv
-                            if any((lp[uv_l].uv - ref_uv).length > 1e-4 for lp in v.link_loops[1:]):
+                            uv_interp = la[uv_l].uv.lerp(lb[uv_l].uv, t)
+                            if (lp[uv_l].uv - uv_interp).length > 1e-3:
                                 skip = True
                                 break
-                        # Protect sharp normal breaks
-                        if not skip and nrm_layer is not None:
-                            ref_n = v.link_loops[0][nrm_layer]
-                            if ref_n.length > 1e-5:
-                                ref_nu = ref_n.normalized()
-                                for lp in v.link_loops[1:]:
-                                    ln = lp[nrm_layer]
-                                    if ln.length > 1e-5 and ref_nu.dot(ln.normalized()) < 0.998:
-                                        skip = True
-                                        break
-                        # Protect material / orig-vs-cut boundaries
-                        if not skip and len(v.link_faces) > 1:
-                            ref_mat = v.link_faces[0].material_index
-                            if any(f.material_index != ref_mat for f in v.link_faces[1:]):
-                                skip = True
-                            elif orig_layer is not None:
-                                ref_o = v.link_faces[0][orig_layer] >= 0.5
-                                if any((f[orig_layer] >= 0.5) != ref_o for f in v.link_faces[1:]):
+                        if skip:
+                            break
+                        # Check per-face custom split normal continuity along the straight edge
+                        if nrm_layer is not None:
+                            nv = lp[nrm_layer]
+                            na = la[nrm_layer]
+                            nb = lb[nrm_layer]
+                            if nv.length > 1e-5 and na.length > 1e-5 and nb.length > 1e-5:
+                                n_interp = na.lerp(nb, t)
+                                if n_interp.length > 1e-5 and nv.normalized().dot(n_interp.normalized()) < 0.995:
                                     skip = True
+                                    break
                     if not skip:
                         straight_verts.append(v)
-    if straight_verts:
+        if not straight_verts:
+            break
         bmesh.ops.dissolve_verts(bm, verts=straight_verts)
+    _remove_degenerate_sliver_faces(bm)
 
     # 3. Identify outer cut border edges (`orig != cut`) AND sharp edges from preserved split normals
     border_edge_indices: set[int] = set()
@@ -3292,12 +3638,20 @@ def apply_session(
     except Exception:
         pass
 
-    # Flush any active Edit Mode edits (e.g. resized cutter box face) before baking
+    # Flush any active Edit Mode edits (e.g. resized cutter box face or source topology) before baking
     if context.mode != "OBJECT":
         try:
             bpy.ops.object.mode_set(mode="OBJECT")
         except Exception:
             pass
+
+    # If user clicks Apply directly while in Edit Source mode, seamlessly commit source edits first
+    was_editing_source = bool(session.editing_source)
+    if was_editing_source:
+        exit_edit_source_mode(context, rebuild=False)
+        session = load_session(scene)
+        if session is None:
+            return False, "No open Apple Bite cut job", []
 
     cols = session.get_collections()
     root_col = cols["root"]
@@ -3326,12 +3680,20 @@ def apply_session(
         and rust_bridge.is_available()
     )
     auto_fill_caps = bool(getattr(settings, "apply_auto_fill_caps", True)) if settings is not None else True
+    clean_debris_shell = bool(getattr(settings, "apply_clean_debris_shell", True)) if settings is not None else True
+    debris_merge_dist = (
+        max(0.0, float(getattr(settings, "apply_debris_merge_distance", 0.001)))
+        if settings is not None
+        else 0.001
+    )
     uv_scale = (
         float(settings.texel_per_meter) / max(1.0, float(settings.texture_size))
         if settings is not None
         else 0.5
     )
     total_auto_filled_tris = 0
+    total_debris_faces_removed = 0
+    total_debris_verts_merged = 0
 
     t_apply_start = time.perf_counter()
     profiler.record_marker("APPLY_START", f"{session.session_id} (rust={use_rust})")
@@ -3343,6 +3705,7 @@ def apply_session(
     targets_for_cache = session.get_target_objects() if use_rust else []
     can_reuse_rust_cache = (
         use_rust
+        and not was_editing_source
         and gpu_was_active
         and not has_rough_active
         and len(session.get_valid_cutters(include_muted=False)) > 0
@@ -3369,7 +3732,12 @@ def apply_session(
                         set_collection_hidden(context.view_layer, vault_col, True)
                     save_session(scene, session)
                 else:
-                    rebuild_session(context, solver_override="RUST" if use_rust else "EXACT", for_apply=True)
+                    rebuild_session(
+                        context,
+                        solver_override="RUST" if use_rust else "EXACT",
+                        for_apply=True,
+                        force_refresh_source=True,
+                    )
             depsgraph = context.evaluated_depsgraph_get()
 
             from . import cap_fill
@@ -3398,7 +3766,7 @@ def apply_session(
                 is_cut_main: bool = False,
                 orig_name_key: str = "",
             ) -> bpy.types.Object | None:
-                nonlocal total_auto_filled_tris
+                nonlocal total_auto_filled_tris, total_debris_faces_removed, total_debris_verts_merged
                 if use_rust and src_obj.type == "MESH" and src_obj.data is not None:
                     n_src_polys = len(src_obj.data.polygons)
                     if n_src_polys == 0:
@@ -3449,6 +3817,23 @@ def apply_session(
                     else:
                         planes = None
 
+                # Apply-only Debris Outer-Shell Cleaning + Merge by Distance:
+                # When Rust v221+ pre-cleaned the working source mesh before cutting, all cutters
+                # (including overlapping cutters) already cut a clean shell; otherwise (Exact solver
+                # or legacy DLL) run post-apply cleaning on Debris Pieces here.
+                source_precleaned = use_rust and rust_bridge.supports_source_preclean() and clean_debris_shell
+                if not is_cut_main and clean_debris_shell and not source_precleaned:
+                    from . import debris_clean
+
+                    f_rem, v_mrg, _used_rust = debris_clean.clean_debris_mesh(
+                        new_obj,
+                        cut_mat,
+                        remove_internal_faces=True,
+                        merge_distance=debris_merge_dist,
+                    )
+                    total_debris_faces_removed += f_rem
+                    total_debris_verts_merged += v_mrg
+
                 total_auto_filled_tris += _postprocess_baked_mesh(
                     new_obj,
                     cut_mat,
@@ -3456,7 +3841,10 @@ def apply_session(
                     uv_scale=uv_scale,
                     is_cut_main=is_cut_main,
                     orig_is_smooth=_target_smooth_map.get(orig_name_key, True),
+                    dissolve_all_coplanar_tris=(clean_debris_shell and (source_precleaned or not is_cut_main)),
+                    weld_distance=(debris_merge_dist if (clean_debris_shell and (source_precleaned or not is_cut_main)) else 1e-5),
                 )
+                _stamp_mesh_sig(new_obj)
                 return new_obj
 
             # Snapshot each cutter's user-chosen name & color, then park cutters under internal
@@ -3532,7 +3920,10 @@ def apply_session(
     safe_select_objects(context, baked_objects)
     apply_ms = (time.perf_counter() - t_apply_start) * 1000.0
     profiler.record_marker("APPLY_DONE", f"{len(baked_objects)} baked pieces", duration_ms=apply_ms)
-    return True, f"Apply finished: {len(baked_objects)} piece(s) total", baked_objects
+    extra = ""
+    if total_debris_faces_removed > 0 or total_debris_verts_merged > 0:
+        extra = f" (cleaned -{total_debris_faces_removed} internal face(s), -{total_debris_verts_merged} vert(s))"
+    return True, f"Apply finished: {len(baked_objects)} piece(s) total{extra}", baked_objects
 
 
 def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
@@ -3541,6 +3932,12 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
     session = load_session(scene)
     if session is None:
         return True, "No open cut job"
+
+    if session.editing_source:
+        exit_edit_source_mode(context, rebuild=True)
+        session = load_session(scene)
+        if session is None:
+            return True, "No open cut job"
 
     from . import gpu_preview
 
@@ -3565,6 +3962,10 @@ def exit_session(context: bpy.types.Context) -> tuple[bool, str]:
         _teardown_active_workspace(context.view_layer, session, park_cutters_in_pass=True)
         set_collection_excluded(context.view_layer, final_col, False)
     else:
+        results_col = cols.get("results")
+        if results_col is not None:
+            for res_obj in results_col.objects:
+                _stamp_mesh_sig(res_obj)
         save_session(scene, session, persist_meta=True)
         if cols.get("vault") is not None:
             set_collection_hidden(context.view_layer, cols["vault"], True)
@@ -3678,6 +4079,20 @@ def cancel_session(context: bpy.types.Context) -> tuple[bool, str]:
     session = load_session(scene)
     if session is None:
         return False, "No open cut job"
+
+    if session.editing_source:
+        if context.mode != "OBJECT":
+            try:
+                bpy.ops.object.mode_set(mode="OBJECT")
+            except RuntimeError as exc:
+                print(f"[FullDestruc_Tool] cancel_session mode_set(OBJECT) skipped: {exc}")
+        saved_sel = dict(session.edit_source_cutter_select or {})
+        for entry in session.cutters:
+            c_obj = bpy.data.objects.get(entry.name)
+            if c_obj is not None and c_obj.type == "MESH":
+                c_obj.hide_select = bool(saved_sel.get(c_obj.name, False))
+        session.edit_source_cutter_select.clear()
+        session.editing_source = False
 
     cols = session.get_collections()
     final_col = cols.get("final")

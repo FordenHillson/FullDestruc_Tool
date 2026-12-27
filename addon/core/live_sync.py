@@ -672,6 +672,10 @@ def _on_depsgraph_update(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph)
     if session is None:
         return
 
+    # Skip cutter drag syncing while the user is editing the source mesh in Edit Source mode
+    if getattr(session, "editing_source", False):
+        return
+
     from . import apple_bite as _ab
 
     # Fast Outliner F2 rename reconciliation: persist new cutter names without detaching from session!
@@ -750,6 +754,23 @@ def _on_depsgraph_update(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph)
 
     active_obj = getattr(bpy.context, "active_object", None)
     active_name = active_obj.name if active_obj is not None else ""
+
+    # If the user manually edited a vaulted source target directly, invalidate Rust target cache
+    if has_updates and (updated_obj_names or updated_mesh_ptrs):
+        dirty_targets: list[str] = []
+        for tname in session.target_names:
+            t_obj = bpy.data.objects.get(tname)
+            if t_obj is None:
+                continue
+            t_mesh = t_obj.data
+            if (
+                tname in updated_obj_names
+                or (t_mesh is not None and int(t_mesh.as_pointer()) in updated_mesh_ptrs)
+            ):
+                dirty_targets.append(tname)
+        if dirty_targets:
+            rust_bridge.invalidate_session_targets(session.session_id, dirty_targets)
+
     prev_map = _LAST_CUTTER_STATES.get(session.session_id)
     prev_order = _LAST_CUTTER_ORDER.get(session.session_id)
 

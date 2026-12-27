@@ -418,7 +418,7 @@ fn split_mesh_core(
         if !paabb.expanded(PAIR_EPS).overlaps(&cutter_aabb) {
             return PolyDest::Remaining;
         }
-        let c = target.poly_centroid(poly_idx);
+        let c = target.poly_interior_point(poly_idx);
         let loc = if let Some(ref planes) = convex_planes {
             // Ultra-fast 6-dot-product convex classification (~125x faster than FWN for Box Cutters!)
             let mut near_plane = false;
@@ -756,14 +756,16 @@ fn split_mesh_core(
                     let net = (region.solid_vote - region.air_vote) / total_vote;
                     if net >= 0.70 {
                         out.extend(region.tris);
-                    } else if net <= -0.70 {
-                        // Clean air region -> discard all
+                    } else if net <= -0.70 && primary_loc != Location::Inside {
+                        // Clean air region -> discard all (never discard if 3D winding says Inside,
+                        // e.g. a solid region bordered by an overlapping sub-mesh's buried walls!)
                     } else {
                         // Mixed / leaked region -> 3-pass clean resolution:
-                        // Pass 1: Initial per-triangle classification (2D harmonic field + 3D winding)
+                        // Pass 1: Initial per-triangle classification (3D winding + 2D harmonic field)
                         let m = region.tris.len();
                         let mut kept = vec![false; m];
                         let mut is_coplanar = vec![false; m];
+                        let mut is_inside_3d = vec![false; m];
                         let mut wn_cache = vec![-1.0f64; m];
 
                         for i in 0..m {
@@ -784,13 +786,14 @@ fn split_mesh_core(
                                 is_coplanar[i] = true;
                                 continue;
                             }
-                            kept[i] = if hf > 0.12 {
-                                true
-                            } else if hf < -0.12 {
-                                false
+                            if loc == Location::Inside {
+                                is_inside_3d[i] = true;
+                                kept[i] = true;
                             } else {
-                                loc == Location::Inside
-                            };
+                                // Outside by 3D winding (e.g. open-bottom box or attic air):
+                                // trust positive 2D harmonic field only when strongly enclosed by solid walls.
+                                kept[i] = hf > 0.12;
+                            }
                         }
 
                         // Pass 2: Iterative Dangling-Fin Pruning (removes floating triangles sticking out
@@ -798,7 +801,7 @@ fn split_mesh_core(
                         loop {
                             let mut changed = false;
                             for i in 0..m {
-                                if !kept[i] {
+                                if !kept[i] || is_inside_3d[i] {
                                     continue;
                                 }
                                 let mut open_air_edges = 0u32;
