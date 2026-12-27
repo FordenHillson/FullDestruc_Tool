@@ -144,12 +144,12 @@ def _draw_poc_layout(
     cw = max(ui.px(120), (origin_x + w) - cx - pad)
     y = top_y
 
-    # Header bar: Title + Sage/Lime toggle + live draw ms badge
-    hdr_h = ui.px(26)
+    # Header bar: Title (headline-md 18px) + Sage/Lime toggle + live draw ms badge + bottom outline divider
+    hdr_h = ui.px(30)
     y -= hdr_h
-    ui.text(cx, y + ui.px(6), tool_title, style="title_2", color=t.text_primary)
+    ui.text(cx, y + ui.px(7), tool_title, style="title_1", color=t.text_primary)
 
-    accent_w = ui.px(46)
+    accent_w = ui.px(44)
     accent_lbl = "Lime" if t.accent_mode == "sage" else "Sage"
     host = get_active_host()
 
@@ -162,7 +162,7 @@ def _draw_poc_layout(
     ui.button(
         "hdr:accent",
         cx + cw - accent_w,
-        y + ui.px(2),
+        y + ui.px(4),
         accent_w,
         ui.px(22),
         accent_lbl,
@@ -173,17 +173,19 @@ def _draw_poc_layout(
     )
 
     ms_txt = f"{host.last_draw_ms:.2f}ms" if host is not None else "0.00ms"
-    ms_w = ui.px(48)
-    ui.rect(cx + cw - accent_w - ms_w - ui.px(4), y + ui.px(2), ms_w, ui.px(22), fill=t.success_bg, radius=ui.px(6))
+    ms_w = ui.px(46)
+    ui.rect(cx + cw - accent_w - ms_w - ui.px(4), y + ui.px(4), ms_w, ui.px(22), fill=t.success_bg, radius=ui.px(6))
     ui.text(
         cx + cw - accent_w - ms_w * 0.5 - ui.px(4),
-        y + ui.px(7),
+        y + ui.px(9),
         ms_txt,
         style="caption",
         color=t.success,
         align="CENTER",
     )
-    y -= gap
+    y -= ui.px(8)
+    ui.rect(cx, y, cw, ui.px(1), fill=t.border_default)
+    y -= ui.px(10)
 
     # Dispatch active tool view (matching real addon/ui/panel_*.py controls)
     if active_tool == "APPLE_BITE":
@@ -203,9 +205,9 @@ def _draw_poc_layout(
     else:
         y = _draw_batch(ui, context, cx, y, cw)
 
-    # Clean vertical hairline divider between Left Tool Rail and Right Content Column
+    # Clean vertical hairline divider between Left Tool Rail and Right Content Column (Stitch border-outline)
     used_h = max(rail_h, top_y - y) + pad * 2
-    ui.rect(rail_x + rail_w + ui.px(2), top_edge_y - used_h + pad, ui.px(1), used_h - pad * 2, fill=t.border_subtle)
+    ui.rect(rail_x + rail_w + ui.px(2), top_edge_y - used_h + pad, ui.px(1), used_h - pad * 2, fill=t.border_default)
     return used_h
 
 

@@ -248,7 +248,10 @@ def load_design_tokens(accent_mode: str = "sage", json_path: Path | None = None)
         radius_md=float(rd["md"]),
         radius_lg=float(rd["lg"]),
         radius_pill=float(rd["pill"]),
-        type_scale={k: (float(v["size"]), float(v["line_height"])) for k, v in ty.items()},
+        type_scale={
+            **{k: (float(v["size"]), float(v["line_height"])) for k, v in ty.items()},
+            "mono": (12.0, 15.0),
+        },
         source_path=source,
         accent_mode="lime" if use_lime else "sage",
     )
